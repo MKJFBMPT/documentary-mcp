@@ -594,7 +594,10 @@ async function searchLibraryOfCongress(
       formats: formatDiagnostics,
       candidateCount: candidates.length,
       candidatesWithThumbnail: candidates.filter((candidate) => Boolean(candidate.thumbnailUrl)).length,
-      candidatesWithMediaUrl: candidates.filter((candidate) => Boolean(candidate.mediaUrl)).length
+      candidatesWithMediaUrl: candidates.filter((candidate) => Boolean(candidate.mediaUrl)).length,
+      itemDetailLookups,
+      itemDetailLookupFailures,
+      candidatesWithoutFullResolutionMedia: candidates.filter((candidate) => !candidate.mediaUrl).length
     }
   };
 }
@@ -657,10 +660,20 @@ export async function discoverAssetCandidates(input: {
       candidates.push(...result.value.candidates);
     } else {
       const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      const failure = result.reason instanceof Error
+        ? result.reason as Error & { retryAt?: number; retryAfterMs?: number }
+        : null;
       providers[name] = {
         status: "failed",
         count: 0,
-        error: message.slice(0, 500)
+        error: message.slice(0, 500),
+        diagnostics: failure?.retryAt
+          ? {
+              cooldownUntil: new Date(failure.retryAt).toISOString(),
+              retryAfterSeconds: Math.ceil((failure.retryAfterMs ?? 0) / 1000),
+              preventedUpstreamRequest: true
+            }
+          : undefined
       };
     }
   });
