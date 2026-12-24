@@ -137,6 +137,7 @@ export async function prepareCandidateMediaStream(input: {
     });
 
     if ([301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel();
       const location = response.headers.get("location");
       if (!location || redirects === 3) {
         throw new AssetAcquisitionError("Media source exceeded the allowed redirect policy.", "redirect_limit_exceeded", true);
