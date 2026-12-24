@@ -46,7 +46,7 @@ function cleanText(value: unknown): string | null {
     .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, "<")
     .replace(/&gt;/gi, ">")
-    .replace(/\\s+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
   return text ? text.slice(0, 3000) : null;
 }
@@ -72,7 +72,7 @@ function classifyRights(license: string | null, statement: string | null):
   const lower = text.toLowerCase();
   if (!text.trim()) return "unknown";
   if (
-    /non[- ]?commercial|\\bby-nc\\b|no derivatives|no-derivatives|\\bby-nd\\b|all rights reserved|permission required|not for reuse|not cleared|copyright restrictions apply/.test(lower)
+    /non[- ]?commercial|by-nc|no derivatives|no-derivatives|by-nd|all rights reserved|permission required|not for reuse|not cleared|copyright restrictions apply/.test(lower)
   ) {
     return "restricted";
   }
