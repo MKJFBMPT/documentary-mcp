@@ -308,7 +308,7 @@ function createServer() {
       }));
       if (rows.length) {
         await env.DB.batch(rows.map(({ id, candidate }) => env.DB.prepare(
-          "INSERT OR IGNORE INTO asset_candidates (id, job_id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, width, height, file_size_bytes, mime_type, duration_seconds, provider_metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+          "INSERT INTO asset_candidates (id, job_id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, width, height, file_size_bytes, mime_type, duration_seconds, provider_metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job_id, provider, provider_asset_id) DO UPDATE SET research_run_id = excluded.research_run_id, title = excluded.title, description = COALESCE(excluded.description, asset_candidates.description), asset_type = excluded.asset_type, source_page_url = excluded.source_page_url, media_url = COALESCE(excluded.media_url, asset_candidates.media_url), thumbnail_url = COALESCE(excluded.thumbnail_url, asset_candidates.thumbnail_url), creator = COALESCE(excluded.creator, asset_candidates.creator), source_date = COALESCE(excluded.source_date, asset_candidates.source_date), license_name = COALESCE(excluded.license_name, asset_candidates.license_name), license_url = COALESCE(excluded.license_url, asset_candidates.license_url), rights_statement = COALESCE(excluded.rights_statement, asset_candidates.rights_statement), attribution_text = COALESCE(excluded.attribution_text, asset_candidates.attribution_text), width = COALESCE(excluded.width, asset_candidates.width), height = COALESCE(excluded.height, asset_candidates.height), file_size_bytes = COALESCE(excluded.file_size_bytes, asset_candidates.file_size_bytes), mime_type = COALESCE(excluded.mime_type, asset_candidates.mime_type), duration_seconds = COALESCE(excluded.duration_seconds, asset_candidates.duration_seconds), provider_metadata_json = excluded.provider_metadata_json, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')"
         ).bind(
           id,
           jobId,
@@ -337,6 +337,12 @@ function createServer() {
         )));
       }
 
+      // Return the canonical persisted rows, not transient IDs generated for attempted inserts.
+      const persistedResult = await env.DB.prepare(
+        "SELECT id, provider, title, asset_type, creator, source_page_url, media_url, thumbnail_url, license_name, license_url, rights_statement, rights_status, review_status, width, height, mime_type FROM asset_candidates WHERE job_id = ? AND research_run_id = ? ORDER BY created_at DESC"
+      )
+        .bind(jobId, researchRunId)
+        .all<Record<string, unknown>>();
       const providerValues = Object.values(discovery.providers);
       const attempted = providerValues.filter((item) => item.status !== "skipped");
       const successes = attempted.filter((item) => item.status === "success").length;
@@ -376,23 +382,23 @@ function createServer() {
         status: runStatus,
         resultCount: rows.length,
         providers: discovery.providers,
-        candidates: rows.map(({ id, candidate }) => ({
-          candidateId: id,
+        candidates: persistedResult.results.map((candidate) => ({
+          candidateId: candidate.id,
           provider: candidate.provider,
           title: candidate.title,
-          assetType: candidate.assetType,
+          assetType: candidate.asset_type,
           creator: candidate.creator,
-          sourcePageUrl: candidate.sourcePageUrl,
-          mediaUrl: candidate.mediaUrl,
-          thumbnailUrl: candidate.thumbnailUrl,
-          licenseName: candidate.licenseName,
-          licenseUrl: candidate.licenseUrl,
-          rightsStatement: candidate.rightsStatement,
-          rightsStatus: candidate.rightsStatus,
-          reviewStatus: "pending",
+          sourcePageUrl: candidate.source_page_url,
+          mediaUrl: candidate.media_url,
+          thumbnailUrl: candidate.thumbnail_url,
+          licenseName: candidate.license_name,
+          licenseUrl: candidate.license_url,
+          rightsStatement: candidate.rights_statement,
+          rightsStatus: candidate.rights_status,
+          reviewStatus: candidate.review_status,
           width: candidate.width,
           height: candidate.height,
-          mimeType: candidate.mimeType
+          mimeType: candidate.mime_type
         }))
       });
     }
