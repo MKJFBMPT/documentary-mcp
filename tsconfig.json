@@ -1,6 +1,6 @@
 {
   "extends": "agents/tsconfig",
-  "include": ["src/**/*.ts", "cloudflare.config.ts"],
+  "include": [".cloudflare/types/**/*.ts", "src/**/*.ts", "cloudflare.config.ts"],
   "compilerOptions": {
     "noEmit": true,
     "skipLibCheck": true
