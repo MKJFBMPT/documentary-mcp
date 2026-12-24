@@ -3,8 +3,9 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { discoverAssetCandidates, type AssetProvider, type AssetMediaType } from "./asset-research";
+import { AssetAcquisitionError, prepareCandidateMediaStream } from "./asset-acquisition";
 
-const SERVER_VERSION = "0.2.5";
+const SERVER_VERSION = "0.3.0";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const UPLOAD_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -302,39 +303,73 @@ function createServer() {
         limitPerSource: resultLimitPerSource
       });
 
-      const rows = discovery.candidates.map((candidate) => ({
-        id: crypto.randomUUID(),
-        candidate
-      }));
-      if (rows.length) {
-        await env.DB.batch(rows.map(({ id, candidate }) => env.DB.prepare(
-          "INSERT INTO asset_candidates (id, job_id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, width, height, file_size_bytes, mime_type, duration_seconds, provider_metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job_id, provider, provider_asset_id) DO UPDATE SET research_run_id = excluded.research_run_id, title = excluded.title, description = COALESCE(excluded.description, asset_candidates.description), asset_type = excluded.asset_type, source_page_url = excluded.source_page_url, media_url = COALESCE(excluded.media_url, asset_candidates.media_url), thumbnail_url = COALESCE(excluded.thumbnail_url, asset_candidates.thumbnail_url), creator = COALESCE(excluded.creator, asset_candidates.creator), source_date = COALESCE(excluded.source_date, asset_candidates.source_date), license_name = COALESCE(excluded.license_name, asset_candidates.license_name), license_url = COALESCE(excluded.license_url, asset_candidates.license_url), rights_statement = COALESCE(excluded.rights_statement, asset_candidates.rights_statement), attribution_text = COALESCE(excluded.attribution_text, asset_candidates.attribution_text), width = COALESCE(excluded.width, asset_candidates.width), height = COALESCE(excluded.height, asset_candidates.height), file_size_bytes = COALESCE(excluded.file_size_bytes, asset_candidates.file_size_bytes), mime_type = COALESCE(excluded.mime_type, asset_candidates.mime_type), duration_seconds = COALESCE(excluded.duration_seconds, asset_candidates.duration_seconds), provider_metadata_json = excluded.provider_metadata_json, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')"
+      const rows: Array<{ id: string; candidate: (typeof discovery.candidates)[number] }> = [];
+      const now = new Date().toISOString();
+      for (const candidate of discovery.candidates) {
+        const existing = await env.DB.prepare(
+          "SELECT id, source_page_url, media_url, creator, license_name, license_url, rights_statement, attribution_text FROM asset_candidates WHERE job_id = ? AND provider = ? AND provider_asset_id = ?"
+        )
+          .bind(jobId, candidate.provider, candidate.providerAssetId)
+          .first<Record<string, unknown>>();
+
+        const differsWhenProvided = (incoming: string | null, previous: unknown) =>
+          incoming !== null && incoming !== (previous ?? null);
+        const mediaChanged = Boolean(existing) &&
+          candidate.mediaUrl !== null &&
+          candidate.mediaUrl !== (existing?.media_url ?? null);
+        const rightsChanged = Boolean(existing) && (
+          candidate.sourcePageUrl !== existing?.source_page_url ||
+          differsWhenProvided(candidate.creator, existing?.creator) ||
+          differsWhenProvided(candidate.licenseName, existing?.license_name) ||
+          differsWhenProvided(candidate.licenseUrl, existing?.license_url) ||
+          differsWhenProvided(candidate.rightsStatement, existing?.rights_statement) ||
+          differsWhenProvided(candidate.attributionText, existing?.attribution_text)
+        );
+        const id = String(existing?.id ?? crypto.randomUUID());
+
+        const statements = [];
+        if (rightsChanged) {
+          statements.push(env.DB.prepare(
+            "UPDATE asset_rights_reviews SET superseded_at = ? WHERE candidate_id = ? AND superseded_at IS NULL"
+          ).bind(now, id));
+        }
+        if (rightsChanged || mediaChanged) {
+          statements.push(env.DB.prepare(
+            "UPDATE job_assets SET rights_status = 'pending' WHERE job_id = ? AND json_extract(metadata_json, '$.candidateId') = ?"
+          ).bind(jobId, id));
+        }
+        statements.push(env.DB.prepare(
+          "INSERT INTO asset_candidates (id, job_id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, width, height, file_size_bytes, mime_type, duration_seconds, provider_metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job_id, provider, provider_asset_id) DO UPDATE SET research_run_id = excluded.research_run_id, title = excluded.title, description = COALESCE(excluded.description, asset_candidates.description), asset_type = excluded.asset_type, source_page_url = excluded.source_page_url, media_url = COALESCE(excluded.media_url, asset_candidates.media_url), thumbnail_url = COALESCE(excluded.thumbnail_url, asset_candidates.thumbnail_url), creator = COALESCE(excluded.creator, asset_candidates.creator), source_date = COALESCE(excluded.source_date, asset_candidates.source_date), license_name = COALESCE(excluded.license_name, asset_candidates.license_name), license_url = COALESCE(excluded.license_url, asset_candidates.license_url), rights_statement = COALESCE(excluded.rights_statement, asset_candidates.rights_statement), attribution_text = COALESCE(excluded.attribution_text, asset_candidates.attribution_text), rights_status = CASE WHEN ? = 1 THEN ? ELSE asset_candidates.rights_status END, rights_review_note = CASE WHEN ? = 1 THEN NULL ELSE asset_candidates.rights_review_note END, review_status = CASE WHEN ? = 1 THEN 'pending' ELSE asset_candidates.review_status END, review_note = CASE WHEN ? = 1 THEN NULL ELSE asset_candidates.review_note END, downloaded_object_key = CASE WHEN (? = 1 OR ? = 1) THEN NULL ELSE asset_candidates.downloaded_object_key END, width = COALESCE(excluded.width, asset_candidates.width), height = COALESCE(excluded.height, asset_candidates.height), file_size_bytes = COALESCE(excluded.file_size_bytes, asset_candidates.file_size_bytes), mime_type = COALESCE(excluded.mime_type, asset_candidates.mime_type), duration_seconds = COALESCE(excluded.duration_seconds, asset_candidates.duration_seconds), provider_metadata_json = excluded.provider_metadata_json, updated_at = excluded.updated_at"
         ).bind(
-          id,
-          jobId,
-          researchRunId,
-          candidate.provider,
-          candidate.providerAssetId,
-          candidate.title,
-          candidate.description,
-          candidate.assetType,
-          candidate.sourcePageUrl,
-          candidate.mediaUrl,
-          candidate.thumbnailUrl,
-          candidate.creator,
-          candidate.sourceDate,
-          candidate.licenseName,
-          candidate.licenseUrl,
-          candidate.rightsStatement,
-          candidate.attributionText,
-          candidate.rightsStatus,
-          candidate.width,
-          candidate.height,
-          candidate.fileSizeBytes,
-          candidate.mimeType,
-          candidate.durationSeconds,
-          JSON.stringify(candidate.providerMetadata)
-        )));
+          id, jobId, researchRunId, candidate.provider, candidate.providerAssetId,
+          candidate.title, candidate.description, candidate.assetType, candidate.sourcePageUrl,
+          candidate.mediaUrl, candidate.thumbnailUrl, candidate.creator, candidate.sourceDate,
+          candidate.licenseName, candidate.licenseUrl, candidate.rightsStatement,
+          candidate.attributionText, candidate.rightsStatus, candidate.width, candidate.height,
+          candidate.fileSizeBytes, candidate.mimeType, candidate.durationSeconds,
+          JSON.stringify(candidate.providerMetadata),
+          rightsChanged ? 1 : 0, candidate.rightsStatus,
+          rightsChanged ? 1 : 0, mediaChanged ? 1 : 0, mediaChanged ? 1 : 0,
+          rightsChanged ? 1 : 0, mediaChanged ? 1 : 0
+        ));
+        await env.DB.batch(statements);
+
+        const persisted = await env.DB.prepare(
+          "SELECT id FROM asset_candidates WHERE job_id = ? AND provider = ? AND provider_asset_id = ?"
+        )
+          .bind(jobId, candidate.provider, candidate.providerAssetId)
+          .first<{ id: string }>();
+        if (!persisted) throw new Error("Candidate upsert did not persist a row.");
+
+        await env.DB.batch([
+          env.DB.prepare(
+            "INSERT OR IGNORE INTO asset_candidate_research_runs (candidate_id, research_run_id, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?)"
+          ).bind(persisted.id, researchRunId, now, now),
+          env.DB.prepare(
+            "UPDATE asset_candidate_research_runs SET last_seen_at = ? WHERE candidate_id = ? AND research_run_id = ?"
+          ).bind(now, persisted.id, researchRunId)
+        ]);
+        rows.push({ id: persisted.id, candidate });
       }
 
       // Return the canonical persisted rows, not transient IDs generated for attempted inserts.
@@ -429,7 +464,7 @@ function createServer() {
       parameters.push(limit ?? 25);
 
       const result = await env.DB.prepare(
-        "SELECT id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, rights_review_note, review_status, review_note, width, height, file_size_bytes, mime_type, duration_seconds, downloaded_object_key, created_at FROM asset_candidates WHERE " +
+        "SELECT id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, rights_review_note, review_status, review_note, width, height, file_size_bytes, mime_type, duration_seconds, downloaded_object_key, created_at, (SELECT id FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS active_rights_review_id, (SELECT intended_use FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_intended_use, (SELECT evidence_url FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_evidence_url, (SELECT evidence_summary FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_evidence_summary, (SELECT reviewed_at FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_reviewed_at FROM asset_candidates WHERE " +
         conditions.join(" AND ") + " ORDER BY created_at DESC LIMIT ?"
       )
         .bind(...parameters)
@@ -571,35 +606,403 @@ function createServer() {
   );
 
   server.registerTool(
-    "set_asset_rights_status",
+    "record_asset_rights_review",
     {
       description:
-        "Record a human-confirmed item-level rights decision. Only set status=verified after the user explicitly confirms the source item's actual license/rights evidence and intended use; an AI must never infer legal clearance.",
+        "Record an append-only, human-confirmed item-level rights evidence review. Verification is specific to the stated intended use; it is not an AI legal determination.",
       inputSchema: {
+        jobId: z.string().uuid(),
         candidateId: z.string().uuid(),
-        status: z.enum(["verified", "restricted", "unknown"]),
-        note: z.string().min(10).max(1500),
+        outcome: z.enum(["verified", "restricted", "unknown"]),
+        intendedUse: z.enum(["commercial_video", "noncommercial_video", "research_only"]),
+        evidenceUrl: z.string().url().max(2000),
+        evidenceSummary: z.string().min(20).max(1500),
+        userConfirmationNote: z.string().min(10).max(1000),
         userConfirmed: z.literal(true)
       }
     },
-    async ({ candidateId, status, note, userConfirmed }) => {
+    async ({ jobId, candidateId, outcome, intendedUse, evidenceUrl, evidenceSummary, userConfirmationNote, userConfirmed }) => {
       if (userConfirmed !== true) {
         return textResult({ ok: false, error: "Explicit user confirmation is required." });
       }
-      const result = await env.DB.prepare(
-        "UPDATE asset_candidates SET rights_status = ?, rights_review_note = ?, updated_at = ? WHERE id = ?"
-      )
-        .bind(status, note, new Date().toISOString(), candidateId)
-        .run();
-      const updated = result.meta?.changes ?? 0;
+      let evidence: URL;
+      try {
+        evidence = new URL(evidenceUrl);
+      } catch {
+        return textResult({ ok: false, error: "Evidence URL is invalid." });
+      }
+      const host = evidence.hostname.toLowerCase();
+      if (
+        evidence.protocol !== "https:" || evidence.username || evidence.password ||
+        (evidence.port && evidence.port !== "443") || host === "localhost" ||
+        host.endsWith(".localhost") || host.endsWith(".local") ||
+        host.endsWith(".internal") || host.includes(":") ||
+        /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)
+      ) {
+        return textResult({ ok: false, error: "Evidence URL must be a public HTTPS URL." });
+      }
+
+      const candidate = await env.DB.prepare(
+        "SELECT id, job_id, source_page_url, license_name, license_url, rights_statement, creator, attribution_text FROM asset_candidates WHERE id = ? AND job_id = ?"
+      ).bind(candidateId, jobId).first<Record<string, unknown>>();
+      if (!candidate) return textResult({ ok: false, error: "Candidate not found for this job." });
+
+      const reviewId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE asset_rights_reviews SET superseded_at = ? WHERE candidate_id = ? AND superseded_at IS NULL"
+        ).bind(now, candidateId),
+        env.DB.prepare(
+          "INSERT INTO asset_rights_reviews (id, candidate_id, job_id, outcome, intended_use, evidence_url, evidence_summary, user_confirmation_note, user_confirmed, source_page_url_snapshot, license_name_snapshot, license_url_snapshot, rights_statement_snapshot, creator_snapshot, attribution_snapshot, reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(
+          reviewId, candidateId, jobId, outcome, intendedUse, evidence.toString(),
+          evidenceSummary.trim(), userConfirmationNote.trim(), candidate.source_page_url,
+          candidate.license_name, candidate.license_url, candidate.rights_statement,
+          candidate.creator, candidate.attribution_text, now
+        ),
+        env.DB.prepare(
+          "UPDATE asset_candidates SET rights_status = ?, rights_review_note = ?, updated_at = ? WHERE id = ? AND job_id = ?"
+        ).bind(outcome, userConfirmationNote.trim(), now, candidateId, jobId),
+        env.DB.prepare(
+          "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'asset_rights_review_recorded', ?)"
+        ).bind(jobId, JSON.stringify({
+          candidateId, rightsReviewId: reviewId, outcome, intendedUse,
+          evidenceUrl: evidence.toString(), userConfirmed: true
+        }))
+      ]);
+
       return textResult({
-        ok: updated === 1,
-        candidateId,
-        status: updated === 1 ? status : null,
-        updated,
-        message: updated === 1
-          ? "Human-confirmed rights review status saved."
-          : "Candidate not found."
+        ok: true, candidateId, rightsReviewId: reviewId, outcome, intendedUse,
+        userConfirmed: true,
+        message: "Rights evidence snapshot recorded. Acquisition requires a current verified review matching the requested intended use."
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_asset_rights_reviews",
+    {
+      description: "Read the append-only rights evidence history for one candidate. Superseded reviews remain visible for audit.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        limit: z.number().int().min(1).max(50).optional()
+      }
+    },
+    async ({ jobId, candidateId, limit }) => {
+      const result = await env.DB.prepare(
+        "SELECT id, outcome, intended_use, evidence_url, evidence_summary, user_confirmation_note, user_confirmed, source_page_url_snapshot, license_name_snapshot, license_url_snapshot, rights_statement_snapshot, creator_snapshot, attribution_snapshot, reviewed_at, superseded_at, created_at FROM asset_rights_reviews WHERE job_id = ? AND candidate_id = ? ORDER BY reviewed_at DESC LIMIT ?"
+      ).bind(jobId, candidateId, limit ?? 25).all();
+      return textResult({ count: result.results.length, reviews: result.results });
+    }
+  );
+
+  server.registerTool(
+    "list_asset_candidate_research_history",
+    {
+      description: "List every research run that returned a candidate, preserving discovery history across candidate upserts.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateId: z.string().uuid()
+      }
+    },
+    async ({ jobId, candidateId }) => {
+      const result = await env.DB.prepare(
+        "SELECT r.id AS research_run_id, r.query, r.media_type, r.status, r.result_count, cr.first_seen_at, cr.last_seen_at FROM asset_candidate_research_runs cr JOIN asset_candidates c ON c.id = cr.candidate_id JOIN asset_research_runs r ON r.id = cr.research_run_id WHERE c.job_id = ? AND c.id = ? ORDER BY r.created_at DESC"
+      ).bind(jobId, candidateId).all();
+      return textResult({ count: result.results.length, history: result.results });
+    }
+  );
+
+  server.registerTool(
+    "download_asset_candidate",
+    {
+      description:
+        "Acquire exactly one visually approved candidate into private R2. Requires a current human-confirmed verified rights review for the exact intended use. Accepts candidate ID only; caller cannot supply a URL.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        intendedUse: z.enum(["commercial_video", "noncommercial_video"])
+      }
+    },
+    async ({ jobId, candidateId, intendedUse }) => {
+      const candidate = await env.DB.prepare(
+        "SELECT id, job_id, provider, title, asset_type, source_page_url, media_url, creator, license_name, license_url, rights_statement, attribution_text, rights_status, review_status, width, height, mime_type, downloaded_object_key FROM asset_candidates WHERE id = ? AND job_id = ?"
+      ).bind(candidateId, jobId).first<Record<string, unknown>>();
+      if (!candidate) return textResult({ ok: false, error: "Candidate not found for this job." });
+
+      const activeReview = await env.DB.prepare(
+        "SELECT id, outcome, intended_use, evidence_url, evidence_summary, user_confirmation_note, user_confirmed, source_page_url_snapshot, license_name_snapshot, license_url_snapshot, rights_statement_snapshot, creator_snapshot, attribution_snapshot FROM asset_rights_reviews WHERE candidate_id = ? AND job_id = ? AND superseded_at IS NULL ORDER BY reviewed_at DESC LIMIT 1"
+      ).bind(candidateId, jobId).first<Record<string, unknown>>();
+
+      const attemptId = crypto.randomUUID();
+      const now = new Date().toISOString();
+      const attemptNumberRow = await env.DB.prepare(
+        "SELECT COALESCE(MAX(attempt_number), 0) + 1 AS next_attempt FROM asset_acquisitions WHERE candidate_id = ?"
+      ).bind(candidateId).first<{ next_attempt: number }>();
+      const attemptNumber = attemptNumberRow?.next_attempt ?? 1;
+      const objectKey = `jobs/${jobId}/assets/${candidateId}/${attemptId}`;
+      const mediaUrl = typeof candidate.media_url === "string" ? candidate.media_url : null;
+      const reviewId = typeof activeReview?.id === "string" ? activeReview.id : null;
+
+      const recordAttempt = async (status: "blocked" | "failed", code: string, message: string) => {
+        await env.DB.prepare(
+          "INSERT INTO asset_acquisitions (id, candidate_id, job_id, rights_review_id, attempt_number, intended_use, status, provider, media_url_snapshot, object_key, failure_code, failure_message, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(
+          attemptId, candidateId, jobId, reviewId, attemptNumber, intendedUse, status,
+          String(candidate.provider), mediaUrl, objectKey, code, message.slice(0, 500),
+          now, new Date().toISOString()
+        ).run();
+        await env.DB.prepare(
+          "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, ?, ?)"
+        ).bind(jobId, status === "blocked" ? "asset_acquisition_blocked" : "asset_acquisition_failed", JSON.stringify({
+          acquisitionId: attemptId, candidateId, status, failureCode: code
+        })).run();
+        return textResult({ ok: false, status, acquisitionId: attemptId, candidateId, failureCode: code, message });
+      };
+
+      if (candidate.review_status !== "approved") {
+        return recordAttempt("blocked", "visual_review_not_approved", "Candidate must be visually approved before acquisition.");
+      }
+      if (
+        candidate.rights_status !== "verified" || !activeReview ||
+        activeReview.outcome !== "verified" || activeReview.user_confirmed !== 1
+      ) {
+        return recordAttempt("blocked", "rights_not_verified", "A current, explicitly user-confirmed verified rights review is required.");
+      }
+      if (activeReview.intended_use !== intendedUse || activeReview.intended_use === "research_only") {
+        return recordAttempt("blocked", "intended_use_mismatch", "The active rights review does not authorize this intended use.");
+      }
+      const snapshotMatches =
+        activeReview.source_page_url_snapshot === candidate.source_page_url &&
+        (activeReview.license_name_snapshot ?? null) === (candidate.license_name ?? null) &&
+        (activeReview.license_url_snapshot ?? null) === (candidate.license_url ?? null) &&
+        (activeReview.rights_statement_snapshot ?? null) === (candidate.rights_statement ?? null) &&
+        (activeReview.creator_snapshot ?? null) === (candidate.creator ?? null) &&
+        (activeReview.attribution_snapshot ?? null) === (candidate.attribution_text ?? null);
+      if (!snapshotMatches) {
+        return recordAttempt("blocked", "rights_review_stale", "Candidate rights metadata changed after the recorded review; review it again.");
+      }
+      if (!mediaUrl) {
+        return recordAttempt("blocked", "media_url_missing", "Candidate does not have a direct media URL.");
+      }
+
+      const existingAcquisition = await env.DB.prepare(
+        "SELECT id, status, object_key, byte_count, content_type, r2_etag, updated_at FROM asset_acquisitions WHERE candidate_id = ? AND media_url_snapshot = ? AND rights_review_id = ? AND status IN ('requested','fetching','validating','stored') ORDER BY created_at DESC LIMIT 1"
+      ).bind(candidateId, mediaUrl, reviewId).first<Record<string, unknown>>();
+      if (existingAcquisition?.status === "stored" && typeof existingAcquisition.object_key === "string") {
+        const existingObject = await env.ASSETS.head(existingAcquisition.object_key);
+        if (
+          existingObject &&
+          existingObject.size === existingAcquisition.byte_count &&
+          (existingObject.httpMetadata?.contentType ?? null) === existingAcquisition.content_type
+        ) {
+          return textResult({
+            ok: true, alreadyStored: true, acquisitionId: existingAcquisition.id,
+            candidateId, objectKey: existingAcquisition.object_key,
+            sizeBytes: existingObject.size, contentType: existingObject.httpMetadata?.contentType ?? null,
+            etag: existingObject.etag
+          });
+        }
+        const recoveryAt = new Date().toISOString();
+        await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE asset_acquisitions SET status = 'failed', failure_code = 'stored_object_missing_or_mismatch', failure_message = 'Previously stored object failed verification.', updated_at = ? WHERE id = ?"
+          ).bind(recoveryAt, existingAcquisition.id),
+          env.DB.prepare(
+            "UPDATE asset_candidates SET downloaded_object_key = NULL, updated_at = ? WHERE id = ? AND downloaded_object_key = ?"
+          ).bind(recoveryAt, candidateId, existingAcquisition.object_key)
+        ]);
+      } else if (existingAcquisition) {
+        const previousUpdatedAt = Date.parse(String(existingAcquisition.updated_at ?? ""));
+        const stale = Number.isFinite(previousUpdatedAt) && Date.now() - previousUpdatedAt > 5 * 60 * 1000;
+        if (!stale) {
+          return textResult({
+            ok: false, status: "in_progress", acquisitionId: existingAcquisition.id,
+            message: "An acquisition attempt for this candidate and rights review is already in progress."
+          });
+        }
+        const recoveryAt = new Date().toISOString();
+        await env.DB.prepare(
+          "UPDATE asset_acquisitions SET status = 'failed', failure_code = 'stale_attempt_recovered', failure_message = 'Previous attempt did not complete; retry is now permitted.', finished_at = ?, updated_at = ? WHERE id = ? AND status IN ('requested','fetching','validating')"
+        ).bind(recoveryAt, recoveryAt, existingAcquisition.id).run();
+      }
+
+      await env.DB.prepare(
+        "INSERT INTO asset_acquisitions (id, candidate_id, job_id, rights_review_id, attempt_number, intended_use, status, provider, media_url_snapshot, object_key, started_at) VALUES (?, ?, ?, ?, ?, ?, 'requested', ?, ?, ?, ?)"
+      ).bind(attemptId, candidateId, jobId, reviewId, attemptNumber, intendedUse, candidate.provider, mediaUrl, objectKey, now).run();
+      await env.DB.prepare(
+        "UPDATE asset_acquisitions SET status = 'fetching', updated_at = ? WHERE id = ?"
+      ).bind(new Date().toISOString(), attemptId).run();
+      await env.DB.prepare(
+        "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'asset_acquisition_requested', ?)"
+      ).bind(jobId, JSON.stringify({ acquisitionId: attemptId, candidateId, intendedUse })).run();
+
+      let objectWritten = false;
+      try {
+        const isImage = candidate.asset_type === "image";
+        const isVideo = candidate.asset_type === "video";
+        const maxBytes = isImage ? 25 * 1024 * 1024 : isVideo ? 100 * 1024 * 1024 : 0;
+        if (!maxBytes) {
+          throw new AssetAcquisitionError("Unknown media type cannot be acquired.", "unsupported_media_type", true);
+        }
+        const prepared = await prepareCandidateMediaStream({
+          provider: candidate.provider as "openverse" | "wikimedia_commons" | "library_of_congress",
+          mediaUrl,
+          assetType: candidate.asset_type as "image" | "video" | "unknown",
+          declaredMimeType: typeof candidate.mime_type === "string" ? candidate.mime_type : null,
+          maxBytes
+        });
+        await env.DB.prepare(
+          "UPDATE asset_acquisitions SET status = 'validating', final_media_url = ?, content_type = ?, updated_at = ? WHERE id = ?"
+        ).bind(prepared.finalUrl, prepared.contentType, new Date().toISOString(), attemptId).run();
+
+        await env.ASSETS.put(objectKey, prepared.stream, {
+          httpMetadata: { contentType: prepared.contentType },
+          customMetadata: { jobId, candidateId, acquisitionId: attemptId, rightsReviewId: reviewId }
+        });
+        objectWritten = true;
+
+        const storedObject = await env.ASSETS.head(objectKey);
+        const actualBytes = prepared.getByteCount();
+        if (!storedObject || storedObject.size !== actualBytes ||
+            (storedObject.httpMetadata?.contentType ?? null) !== prepared.contentType) {
+          throw new AssetAcquisitionError("R2 object failed post-upload metadata verification.", "r2_head_verification_failed", false);
+        }
+
+        const metadata = {
+          candidateId, acquisitionId: attemptId, rightsReviewId: reviewId, intendedUse,
+          provider: candidate.provider, sourcePageUrl: candidate.source_page_url,
+          originalMediaUrl: mediaUrl, finalMediaUrl: prepared.finalUrl,
+          rightsEvidenceUrl: activeReview.evidence_url,
+          rightsEvidenceSummary: activeReview.evidence_summary,
+          userConfirmationNote: activeReview.user_confirmation_note,
+          creator: candidate.creator, licenseName: candidate.license_name,
+          licenseUrl: candidate.license_url, rightsStatement: candidate.rights_statement,
+          attributionText: candidate.attribution_text, width: candidate.width,
+          height: candidate.height, contentType: prepared.contentType,
+          sizeBytes: actualBytes, r2Etag: storedObject.etag
+        };
+        const finishedAt = new Date().toISOString();
+        await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE asset_acquisitions SET status = 'stored', byte_count = ?, r2_etag = ?, finished_at = ?, updated_at = ? WHERE id = ?"
+          ).bind(actualBytes, storedObject.etag, finishedAt, finishedAt, attemptId),
+          env.DB.prepare(
+            "UPDATE asset_candidates SET downloaded_object_key = ?, updated_at = ? WHERE id = ? AND job_id = ?"
+          ).bind(objectKey, finishedAt, candidateId, jobId),
+          env.DB.prepare(
+            "INSERT INTO job_assets (id, job_id, asset_type, object_key, source_url, source_title, creator, license_name, license_url, rights_status, attribution, metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'verified', ?, ?)"
+          ).bind(
+            crypto.randomUUID(), jobId, candidate.asset_type, objectKey,
+            candidate.source_page_url, candidate.title, candidate.creator,
+            candidate.license_name, candidate.license_url, candidate.attribution_text,
+            JSON.stringify(metadata)
+          ),
+          env.DB.prepare(
+            "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'asset_acquisition_completed', ?)"
+          ).bind(jobId, JSON.stringify({
+            acquisitionId: attemptId, candidateId, objectKey, sizeBytes: actualBytes,
+            contentType: prepared.contentType, etag: storedObject.etag
+          }))
+        ]);
+
+        return textResult({
+          ok: true, status: "stored", acquisitionId: attemptId, candidateId,
+          objectKey, sizeBytes: actualBytes, contentType: prepared.contentType,
+          etag: storedObject.etag, sourcePageUrl: candidate.source_page_url
+        });
+      } catch (error) {
+        const timedOut = error instanceof Error && /abort|timed out/i.test(error.message);
+        const failure = error instanceof AssetAcquisitionError
+          ? error
+          : new AssetAcquisitionError(
+              timedOut ? "Media source request timed out." : "Media acquisition failed during fetch, validation, or storage.",
+              timedOut ? "upstream_timeout" : objectWritten ? "database_or_storage_verification_failed" : "acquisition_failed",
+              false
+            );
+        if (!objectWritten) {
+          try {
+            const possibleObject = await env.ASSETS.head(objectKey);
+            if (possibleObject) await env.ASSETS.delete(objectKey);
+          } catch {
+            // A later verification call can identify an object if cleanup is unavailable.
+          }
+        }
+        const status = failure.blocked ? "blocked" : "failed";
+        await env.DB.prepare(
+          "UPDATE asset_acquisitions SET status = ?, failure_code = ?, failure_message = ?, finished_at = ?, updated_at = ? WHERE id = ?"
+        ).bind(status, failure.code, failure.message.slice(0, 500), new Date().toISOString(), new Date().toISOString(), attemptId).run().catch(() => undefined);
+        await env.DB.prepare(
+          "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, ?, ?)"
+        ).bind(jobId, status === "blocked" ? "asset_acquisition_blocked" : "asset_acquisition_failed", JSON.stringify({
+          acquisitionId: attemptId, candidateId, failureCode: failure.code,
+          objectWritten, reconciliationRequired: objectWritten
+        })).run().catch(() => undefined);
+        return textResult({
+          ok: false, status, acquisitionId: attemptId, candidateId,
+          failureCode: failure.code, message: failure.message,
+          reconciliationRequired: objectWritten, objectKey: objectWritten ? objectKey : null
+        });
+      }
+    }
+  );
+
+  server.registerTool(
+    "list_asset_acquisitions",
+    {
+      description: "List one job's asset acquisition attempts, including blocked and failed attempts. Does not download or modify objects.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateId: z.string().uuid().optional(),
+        limit: z.number().int().min(1).max(50).optional()
+      }
+    },
+    async ({ jobId, candidateId, limit }) => {
+      const conditions = ["job_id = ?"];
+      const params: Array<string | number> = [jobId];
+      if (candidateId) {
+        conditions.push("candidate_id = ?");
+        params.push(candidateId);
+      }
+      params.push(limit ?? 25);
+      const result = await env.DB.prepare(
+        "SELECT id, candidate_id, rights_review_id, attempt_number, intended_use, status, provider, media_url_snapshot, final_media_url, object_key, content_type, byte_count, r2_etag, failure_code, failure_message, started_at, finished_at, created_at FROM asset_acquisitions WHERE " + conditions.join(" AND ") + " ORDER BY created_at DESC LIMIT ?"
+      ).bind(...params).all();
+      return textResult({ count: result.results.length, acquisitions: result.results });
+    }
+  );
+
+  server.registerTool(
+    "verify_asset_storage",
+    {
+      description: "Verify a recorded asset acquisition against its private R2 object using head(). Read-only; reports when manual reconciliation is needed.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        acquisitionId: z.string().uuid()
+      }
+    },
+    async ({ jobId, acquisitionId }) => {
+      const acquisition = await env.DB.prepare(
+        "SELECT id, candidate_id, status, object_key, byte_count, content_type, r2_etag FROM asset_acquisitions WHERE id = ? AND job_id = ?"
+      ).bind(acquisitionId, jobId).first<Record<string, unknown>>();
+      if (!acquisition) return textResult({ ok: false, error: "Acquisition not found for this job." });
+      const object = await env.ASSETS.head(String(acquisition.object_key));
+      const exists = Boolean(object);
+      const sizeMatches = exists && object?.size === acquisition.byte_count;
+      const contentTypeMatches = exists &&
+        (object?.httpMetadata?.contentType ?? null) === (acquisition.content_type ?? null);
+      return textResult({
+        ok: exists && sizeMatches && contentTypeMatches,
+        acquisitionId, status: acquisition.status, objectKey: acquisition.object_key,
+        exists, sizeBytes: object?.size ?? null,
+        expectedSizeBytes: acquisition.byte_count ?? null,
+        contentType: object?.httpMetadata?.contentType ?? null,
+        expectedContentType: acquisition.content_type ?? null,
+        etag: object?.etag ?? null,
+        metadataMatches: Boolean(sizeMatches && contentTypeMatches),
+        reconciliationRequired: exists && acquisition.status !== "stored"
       });
     }
   );

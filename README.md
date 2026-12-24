@@ -1,11 +1,11 @@
 # Documentary MCP
 
-**Current deployed release:** v0.2.5  
-**Next design:** [v0.3 Asset Acquisition Architecture & Rights Safeguards](docs/V0.3_ASSET_ACQUISITION_ARCHITECTURE.md) (architecture only; download implementation is not enabled).
+**Current production Worker:** v0.2.5  
+**v0.3 release candidate:** implementation and CI validation complete; D1 migrations 0005/0006 applied; Worker deployment follows PR merge.
 
 A remote, cloud-hosted MCP server for documentary production. Claude Web is the controller; this service stores job state and media in Cloudflare.
 
-## Current scope: v0.2.5
+## Current production scope: v0.2.5
 
 - Remote MCP endpoint at `/mcp` using Cloudflare Agents SDK `createMcpHandler`.
 - Bearer API-key authentication for Claude Web.
@@ -18,7 +18,7 @@ A remote, cloud-hosted MCP server for documentary production. Claude Web is the 
 - Visual candidate review state and explicit, user-confirmed rights-review state.
 - Bounded visual previews returned as MCP image content.
 
-The current v0.2.5 scope discovers and catalogs candidate assets, returns persisted media URLs, and deduplicates the same provider asset across research runs. It does not yet download research assets or render video. No new paid service or API key is required for the initial providers.
+The v0.3.0 branch adds append-only rights evidence, research-run history, one-at-a-time controlled acquisition into the existing private R2 bucket, MIME/signature/size validation, provider host allowlists, idempotency, and acquisition verification. It does not render video. Production Worker deployment is pending PR merge; the production schema migrations are already applied.
 
 ## MCP tools
 
@@ -34,7 +34,12 @@ The current v0.2.5 scope discovers and catalogs candidate assets, returns persis
 | `list_asset_candidates` | List candidates with source and rights metadata |
 | `preview_asset_batch` | Return up to 10 candidate thumbnails for Claude's visual review |
 | `review_asset_candidates` | Record visual approve/reject decisions; does not clear rights |
-| `set_asset_rights_status` | Record an explicitly user-confirmed item-level rights decision |
+| `record_asset_rights_review` | Record append-only item-level evidence and explicit user confirmation |
+| `list_asset_rights_reviews` | Read complete rights review history |
+| `list_asset_candidate_research_history` | Read every run associated with a candidate |
+| `download_asset_candidate` | Download one approved, rights-verified candidate into private R2 |
+| `list_asset_acquisitions` | List successful, blocked, and failed acquisition attempts |
+| `verify_asset_storage` | Verify one acquisition against R2 using `head()` |
 
 ## Asset source and rights policy
 
@@ -42,7 +47,7 @@ The current v0.2.5 scope discovers and catalogs candidate assets, returns persis
 - Wikimedia Commons: image and video discovery via the MediaWiki Action API. Use file-page metadata to inspect creator, credit and license fields.
 - Library of Congress: photo and film/video discovery via its public JSON API. A Library of Congress result is not automatically cleared for commercial reuse; keep item-level Rights Advisory/Rights and Access information.
 
-Candidate visual approval is not legal approval. Candidate rights stay `pending` or `unknown` until the user confirms the individual asset's rights evidence. Assets marked `restricted` must not be used. No asset download tool is enabled in this release.
+Candidate visual approval is not legal approval. Candidate rights stay `pending` or `unknown` until the user confirms the individual asset's rights evidence. Assets marked `restricted` must not be used. Acquisition is limited to allowlisted Library of Congress and Wikimedia media hosts; Openverse downloads remain blocked until a fixed host policy is reviewed.
 
 ## Upload flow
 
@@ -72,7 +77,7 @@ For automated deployment, add the following GitHub Actions repository secrets. T
 
 ## D1 migrations
 
-SQL migration history is stored in `migrations/` and tracked in `schema_migrations`. Migration 0003 adds the asset research run and candidate catalog; migration 0004 deduplicates the same provider asset across research runs. v0.3 proposed migrations are documented separately and have not been applied.
+SQL migration history is stored in `migrations/` and tracked in `schema_migrations`. Migration 0003 adds the asset research run and candidate catalog; migration 0004 deduplicates the same provider asset across research runs; migrations 0005 and 0006 add candidate history, rights evidence audit, and acquisition tracking. Migrations 0005/0006 are applied to production D1. The Worker must be deployed from the matching v0.3.0 commit.
 
 ## Security and rights
 
