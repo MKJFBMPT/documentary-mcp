@@ -49,7 +49,7 @@ Run the rights-policy regression tests with:
 npm test
 ```
 
-The tests exercise the same pure policy functions called by the Worker. They cover visual approval, missing/unknown/restricted rights, explicit user confirmation, intended-use mismatch, superseded reviews, stale evidence snapshots, and rights-metadata invalidation. These tests do not download media or write to D1/R2. Provider HTTP behavior, R2 streaming, and deployed end-to-end behavior still require separate integration checks.
+The tests exercise the same pure policy functions called by the Worker. They cover visual approval, missing/unknown/restricted rights, explicit user confirmation, intended-use mismatch, superseded reviews, stale evidence snapshots, rights-metadata invalidation, provider host allowlists, unsafe URL rejection, and supported image/video file signatures. These tests do not make network requests, download media, or write to D1/R2. Full upstream HTTP/redirect and R2 streaming behavior still requires separate integration checks.
 
 ## Asset source and rights policy
 
