@@ -72,7 +72,7 @@ function createServer() {
   server.registerTool(
     "system_status",
     {
-      description: "Check Documentary MCP v0.1 health, including D1 database and R2 storage bindings."
+      description: "Check Documentary MCP health, version, D1 database and R2 storage bindings."
     },
     async () => {
       const db = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
@@ -92,7 +92,7 @@ function createServer() {
     "create_documentary_job",
     {
       description:
-        "Create a tracked documentary production job and return a one-time browser upload link for the voice-over audio. In v0.1 this creates the job and stores the audio; research, asset gathering and rendering are not started yet.",
+        "Create a tracked documentary production job and return a one-time browser upload link for the voice-over audio. This tool creates the job and stores narration; use the asset research tools separately to search for source material.",
       inputSchema: {
         topic: z.string().min(3).max(240),
         aspectRatio: z.enum(["16:9", "9:16"]).optional(),
@@ -461,7 +461,7 @@ function createServer() {
           review_status: string;
         }>();
 
-      const content: Array<Record<string, unknown>> = [];
+      const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];
       for (const candidate of result.results) {
         content.push({
           type: "text",
@@ -536,6 +536,8 @@ function createServer() {
       }
     },
     async ({ jobId, decisions }) => {
+      const job = await env.DB.prepare("SELECT id FROM jobs WHERE id = ?").bind(jobId).first<{ id: string }>();
+      if (!job) return textResult({ ok: false, error: "Job not found", jobId });
       const updates = await env.DB.batch(decisions.map((decision) => env.DB.prepare(
         "UPDATE asset_candidates SET review_status = ?, review_note = ?, updated_at = ? WHERE id = ? AND job_id = ?"
       ).bind(
