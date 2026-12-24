@@ -50,6 +50,8 @@ The project uses the Cloudflare CLI (`cf`), not Wrangler.
 4. Run `npx cf build`.
 5. Run `npx cf deploy --secrets-file .secrets.json`.
 
+For automated deployment, add the following GitHub Actions repository secrets. The workflow builds and validates every push; it deploys only when all three secrets are present.
+
 GitHub Actions deploys pushes to `main`. Add these repository secrets before enabling deployment:
 
 - `CLOUDFLARE_API_TOKEN`: restricted Cloudflare API token for Worker deployment.
