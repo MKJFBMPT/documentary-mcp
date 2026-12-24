@@ -276,11 +276,42 @@ async function handleVoiceoverUpload(request: Request, token: string) {
     return htmlPage(
       "Upload voice-over audio",
       `<p>Select the narration audio for this documentary job.</p>
-<form method="post" enctype="multipart/form-data">
-<input type="file" name="file" accept="audio/*" required>
+<form id="upload-form">
+<input id="audio-file" type="file" accept="audio/*" required>
 <p><small>Maximum file size: 100 MB. This upload link can be used once.</small></p>
-<button type="submit">Upload audio</button>
-</form>`
+<button id="upload-button" type="submit">Upload audio</button>
+<p id="upload-result" role="status"></p>
+</form>
+<script>
+const form = document.getElementById("upload-form");
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const file = document.getElementById("audio-file").files[0];
+  const button = document.getElementById("upload-button");
+  const result = document.getElementById("upload-result");
+  if (!file) return;
+  button.disabled = true;
+  result.textContent = "Uploading…";
+  try {
+    const response = await fetch(location.pathname, {
+      method: "POST",
+      headers: {
+        "Content-Type": file.type || "application/octet-stream",
+        "X-File-Name": file.name
+      },
+      body: file
+    });
+    const html = await response.text();
+    if (!response.ok) throw new Error("Upload failed (" + response.status + ")");
+    document.open();
+    document.write(html);
+    document.close();
+  } catch (error) {
+    result.textContent = error.message || "Upload failed. Please try again.";
+    button.disabled = false;
+  }
+});
+</script>`
     );
   }
 
@@ -289,27 +320,20 @@ async function handleVoiceoverUpload(request: Request, token: string) {
   }
 
   const contentLength = Number(request.headers.get("content-length") ?? 0);
-  if (contentLength > MAX_UPLOAD_BYTES + 1024 * 1024) {
-    return htmlPage("File too large", "<p>The upload exceeds the 100 MB limit.</p>", 413);
+  if (contentLength <= 0 || contentLength > MAX_UPLOAD_BYTES) {
+    return htmlPage("Invalid file size", "<p>The audio file must be between 1 byte and 100 MB.</p>", 413);
   }
-
-  let form: FormData;
-  try {
-    form = await request.formData();
-  } catch {
-    return htmlPage("Upload failed", "<p>The upload form could not be read. Please try again.</p>", 400);
-  }
-
-  const file = form.get("file");
-  if (!file || typeof file === "string" || typeof file.stream !== "function") {
+  if (!request.body) {
     return htmlPage("No audio selected", "<p>Please choose an audio file and try again.</p>", 400);
   }
 
-  if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
-    return htmlPage("Invalid file size", "<p>The file must be between 1 byte and 100 MB.</p>", 413);
+  const contentType = request.headers.get("content-type") ?? "application/octet-stream";
+  if (!contentType.startsWith("audio/") && contentType !== "application/octet-stream") {
+    return htmlPage("Unsupported file type", "<p>Please upload an audio file.</p>", 415);
   }
 
-  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120) || "voiceover-audio";
+  const originalName = request.headers.get("x-file-name") ?? "voiceover-audio";
+  const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120) || "voiceover-audio";
   const objectKey = `jobs/${upload.job_id}/voiceover/${crypto.randomUUID()}-${safeName}`;
   const now = new Date().toISOString();
 
@@ -323,14 +347,26 @@ async function handleVoiceoverUpload(request: Request, token: string) {
     return htmlPage("Upload link already used", "<p>Ask the MCP to create a fresh upload link.</p>", 410);
   }
 
-  await env.ASSETS.put(objectKey, file.stream(), {
-    httpMetadata: { contentType: file.type || "application/octet-stream" },
+  try {
+    await env.ASSETS.put(objectKey, request.body, {
+    httpMetadata: { contentType },
     customMetadata: {
       jobId: upload.job_id,
       originalFileName: safeName,
       uploadedAt: now
     }
-  });
+    });
+  } catch (error) {
+    await env.DB.prepare("UPDATE upload_tokens SET used_at = NULL WHERE token_hash = ?")
+      .bind(tokenHash)
+      .run();
+    console.error(JSON.stringify({
+      message: "R2 voiceover upload failed",
+      jobId: upload.job_id,
+      error: error instanceof Error ? error.message : String(error)
+    }));
+    return htmlPage("Upload failed", "<p>Storage could not save the audio. Please try again with this link.</p>", 500);
+  }
 
   const assetId = crypto.randomUUID();
   await env.DB.batch([
@@ -341,8 +377,8 @@ async function handleVoiceoverUpload(request: Request, token: string) {
       "INSERT INTO job_assets (id, job_id, asset_type, object_key, rights_status, metadata_json) VALUES (?, ?, 'voiceover', ?, 'pending', ?)"
     ).bind(assetId, upload.job_id, objectKey, JSON.stringify({
       originalFileName: safeName,
-      contentType: file.type || "application/octet-stream",
-      sizeBytes: file.size
+      contentType,
+      sizeBytes: contentLength
     })),
     env.DB.prepare(
       "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'voiceover_uploaded', ?)"
