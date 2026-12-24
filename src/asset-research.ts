@@ -3,8 +3,6 @@ import { createOpenverseTokenProvider, providerHeaders } from "./asset-provider-
 import { selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
-export type AssetMediaType = "image" | "video" | "both";
-export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
 export interface AssetCandidateDraft {
   provider: AssetProvider;
