@@ -1,0 +1,420 @@
+import { env } from "cloudflare:workers";
+import { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { z } from "zod";
+
+const SERVER_VERSION = "0.1.0";
+const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+const UPLOAD_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+
+type JobStatus =
+  | "queued"
+  | "running"
+  | "waiting_for_review"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+function textResult(value: unknown) {
+  return {
+    content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }]
+  };
+}
+
+async function appendJobEvent(
+  jobId: string,
+  eventType: string,
+  payload: Record<string, unknown> = {}
+) {
+  await env.DB.prepare(
+    "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, ?, ?)"
+  )
+    .bind(jobId, eventType, JSON.stringify(payload))
+    .run();
+}
+
+function randomToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function issueVoiceoverUploadLink(jobId: string) {
+  const token = randomToken();
+  const tokenHash = await sha256Hex(token);
+  const expiresAt = new Date(Date.now() + UPLOAD_TOKEN_TTL_MS).toISOString();
+
+  await env.DB.prepare(
+    "INSERT INTO upload_tokens (token_hash, job_id, expires_at) VALUES (?, ?, ?)"
+  )
+    .bind(tokenHash, jobId, expiresAt)
+    .run();
+
+  return {
+    uploadUrl: `${env.MCP_BASE_URL}/upload/${token}`,
+    expiresAt,
+    maxFileSizeBytes: MAX_UPLOAD_BYTES,
+    note: "This one-time upload link expires in 24 hours."
+  };
+}
+
+function createServer() {
+  const server = new McpServer({
+    name: "documentary-mcp",
+    version: SERVER_VERSION
+  });
+
+  server.registerTool(
+    "system_status",
+    {
+      description: "Check Documentary MCP v0.1 health, including D1 database and R2 storage bindings."
+    },
+    async () => {
+      const db = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+      await env.ASSETS.list({ limit: 1 });
+      return textResult({
+        ok: db?.ok === 1,
+        server: "documentary-mcp",
+        version: SERVER_VERSION,
+        database: db?.ok === 1 ? "connected" : "unavailable",
+        storage: "connected",
+        storageBucket: "documentary-mcp-assets"
+      });
+    }
+  );
+
+  server.registerTool(
+    "create_documentary_job",
+    {
+      description:
+        "Create a tracked documentary production job and return a one-time browser upload link for the voice-over audio. In v0.1 this creates the job and stores the audio; research, asset gathering and rendering are not started yet.",
+      inputSchema: {
+        topic: z.string().min(3).max(240),
+        aspectRatio: z.enum(["16:9", "9:16"]).optional(),
+        targetDurationSeconds: z.number().int().min(30).max(7200).optional(),
+        notes: z.string().max(4000).optional()
+      }
+    },
+    async ({ topic, aspectRatio, targetDurationSeconds, notes }) => {
+      const jobId = crypto.randomUUID();
+      const input = {
+        aspectRatio: aspectRatio ?? "16:9",
+        targetDurationSeconds: targetDurationSeconds ?? null,
+        notes: notes ?? ""
+      };
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO jobs (id, topic, status, phase, progress, input_json) VALUES (?, ?, 'queued', 'created', 0, ?)"
+        ).bind(jobId, topic.trim(), JSON.stringify(input)),
+        env.DB.prepare(
+          "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'job_created', ?)"
+        ).bind(jobId, JSON.stringify({ topic: topic.trim(), ...input }))
+      ]);
+
+      const upload = await issueVoiceoverUploadLink(jobId);
+      return textResult({
+        jobId,
+        topic: topic.trim(),
+        status: "queued",
+        phase: "created",
+        ...upload,
+        nextStep: "Upload the narration audio using the uploadUrl, then call get_job_status."
+      });
+    }
+  );
+
+  server.registerTool(
+    "create_voiceover_upload",
+    {
+      description: "Generate a fresh one-time voice-over upload link for an existing documentary job.",
+      inputSchema: {
+        jobId: z.string().uuid()
+      }
+    },
+    async ({ jobId }) => {
+      const job = await env.DB.prepare("SELECT id FROM jobs WHERE id = ?")
+        .bind(jobId)
+        .first<{ id: string }>();
+      if (!job) return textResult({ ok: false, error: "Job not found", jobId });
+
+      return textResult({
+        jobId,
+        ...(await issueVoiceoverUploadLink(jobId))
+      });
+    }
+  );
+
+  server.registerTool(
+    "get_job_status",
+    {
+      description: "Get one documentary job, its narration upload state, and its latest event history.",
+      inputSchema: {
+        jobId: z.string().uuid()
+      }
+    },
+    async ({ jobId }) => {
+      const job = await env.DB.prepare(
+        "SELECT id, topic, voiceover_key, status, phase, progress, error, input_json, result_json, created_at, updated_at FROM jobs WHERE id = ?"
+      )
+        .bind(jobId)
+        .first<Record<string, unknown>>();
+
+      if (!job) return textResult({ ok: false, error: "Job not found", jobId });
+
+      const events = await env.DB.prepare(
+        "SELECT event_type, payload_json, created_at FROM job_events WHERE job_id = ? ORDER BY id DESC LIMIT 15"
+      )
+        .bind(jobId)
+        .all();
+
+      return textResult({
+        ...job,
+        voiceoverUploaded: Boolean(job.voiceover_key),
+        input: typeof job.input_json === "string" ? JSON.parse(job.input_json) : job.input_json,
+        result: typeof job.result_json === "string" && job.result_json
+          ? JSON.parse(job.result_json)
+          : null,
+        events: events.results
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_recent_jobs",
+    {
+      description: "List the most recent documentary jobs, optionally filtered by status.",
+      inputSchema: {
+        status: z.enum([
+          "queued",
+          "running",
+          "waiting_for_review",
+          "completed",
+          "failed",
+          "cancelled"
+        ]).optional(),
+        limit: z.number().int().min(1).max(25).optional()
+      }
+    },
+    async ({ status, limit }) => {
+      const take = limit ?? 10;
+      const result = status
+        ? await env.DB.prepare(
+            "SELECT id, topic, status, phase, progress, voiceover_key, created_at, updated_at FROM jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?"
+          ).bind(status satisfies JobStatus, take).all()
+        : await env.DB.prepare(
+            "SELECT id, topic, status, phase, progress, voiceover_key, created_at, updated_at FROM jobs ORDER BY created_at DESC LIMIT ?"
+          ).bind(take).all();
+
+      return textResult({
+        count: result.results.length,
+        jobs: result.results.map((job: Record<string, unknown>) => ({
+          ...job,
+          voiceoverUploaded: Boolean(job.voiceover_key)
+        }))
+      });
+    }
+  );
+
+  return server;
+}
+
+const mcpHandler = createMcpHandler(createServer, {
+  route: "/mcp",
+  responseMode: "auto"
+});
+
+function htmlPage(title: string, body: string, status = 200) {
+  return new Response(
+    `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:620px;margin:48px auto;padding:0 18px;color:#202124}
+main{border:1px solid #ddd;border-radius:12px;padding:24px}
+button{background:#202124;color:white;border:0;border-radius:8px;padding:12px 18px;cursor:pointer}
+input{display:block;margin:18px 0;width:100%}
+small{color:#666}
+</style>
+</head>
+<body><main><h1>${title}</h1>${body}</main></body></html>`,
+    {
+      status,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }
+    }
+  );
+}
+
+async function handleVoiceoverUpload(request: Request, token: string) {
+  const tokenHash = await sha256Hex(token);
+  const upload = await env.DB.prepare(
+    "SELECT job_id, expires_at, used_at FROM upload_tokens WHERE token_hash = ?"
+  )
+    .bind(tokenHash)
+    .first<{ job_id: string; expires_at: string; used_at: string | null }>();
+
+  if (
+    !upload ||
+    upload.used_at ||
+    upload.expires_at <= new Date().toISOString()
+  ) {
+    return htmlPage(
+      "Upload link unavailable",
+      "<p>This link is invalid, expired, or already used. Ask the MCP to create a fresh upload link.</p>",
+      410
+    );
+  }
+
+  if (request.method === "GET") {
+    return htmlPage(
+      "Upload voice-over audio",
+      `<p>Select the narration audio for this documentary job.</p>
+<form method="post" enctype="multipart/form-data">
+<input type="file" name="file" accept="audio/*" required>
+<p><small>Maximum file size: 100 MB. This upload link can be used once.</small></p>
+<button type="submit">Upload audio</button>
+</form>`
+    );
+  }
+
+  if (request.method !== "POST") {
+    return new Response("Method not allowed", { status: 405, headers: { Allow: "GET, POST" } });
+  }
+
+  const contentLength = Number(request.headers.get("content-length") ?? 0);
+  if (contentLength > MAX_UPLOAD_BYTES + 1024 * 1024) {
+    return htmlPage("File too large", "<p>The upload exceeds the 100 MB limit.</p>", 413);
+  }
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return htmlPage("Upload failed", "<p>The upload form could not be read. Please try again.</p>", 400);
+  }
+
+  const file = form.get("file");
+  if (!file || typeof file === "string" || typeof file.stream !== "function") {
+    return htmlPage("No audio selected", "<p>Please choose an audio file and try again.</p>", 400);
+  }
+
+  if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+    return htmlPage("Invalid file size", "<p>The file must be between 1 byte and 100 MB.</p>", 413);
+  }
+
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120) || "voiceover-audio";
+  const objectKey = `jobs/${upload.job_id}/voiceover/${crypto.randomUUID()}-${safeName}`;
+  const now = new Date().toISOString();
+
+  const consumed = await env.DB.prepare(
+    "UPDATE upload_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?"
+  )
+    .bind(now, tokenHash, now)
+    .run();
+
+  if ((consumed.meta?.changes ?? 0) !== 1) {
+    return htmlPage("Upload link already used", "<p>Ask the MCP to create a fresh upload link.</p>", 410);
+  }
+
+  await env.ASSETS.put(objectKey, file.stream(), {
+    httpMetadata: { contentType: file.type || "application/octet-stream" },
+    customMetadata: {
+      jobId: upload.job_id,
+      originalFileName: safeName,
+      uploadedAt: now
+    }
+  });
+
+  const assetId = crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE jobs SET voiceover_key = ?, phase = 'voiceover_uploaded', progress = 5, updated_at = ? WHERE id = ?"
+    ).bind(objectKey, now, upload.job_id),
+    env.DB.prepare(
+      "INSERT INTO job_assets (id, job_id, asset_type, object_key, rights_status, metadata_json) VALUES (?, ?, 'voiceover', ?, 'pending', ?)"
+    ).bind(assetId, upload.job_id, objectKey, JSON.stringify({
+      originalFileName: safeName,
+      contentType: file.type || "application/octet-stream",
+      sizeBytes: file.size
+    })),
+    env.DB.prepare(
+      "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'voiceover_uploaded', ?)"
+    ).bind(upload.job_id, JSON.stringify({
+      assetId,
+      objectKey,
+      fileName: safeName,
+      sizeBytes: file.size
+    }))
+  ]);
+
+  return htmlPage(
+    "Upload complete",
+    "<p>Your voice-over audio was saved successfully. You can return to Claude and ask Documentary MCP for the job status.</p>"
+  );
+}
+
+export default {
+  async fetch(request: Request, _workerEnv: unknown, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+
+    if (url.pathname === "/health" && request.method === "GET") {
+      try {
+        await env.DB.prepare("SELECT 1").first();
+        await env.ASSETS.list({ limit: 1 });
+        return Response.json({
+          ok: true,
+          service: "documentary-mcp",
+          version: SERVER_VERSION,
+          database: "connected",
+          storage: "connected"
+        });
+      } catch (error) {
+        console.error(JSON.stringify({
+          message: "health check failed",
+          error: error instanceof Error ? error.message : String(error)
+        }));
+        return Response.json({ ok: false, service: "documentary-mcp" }, { status: 503 });
+      }
+    }
+
+    if (url.pathname.startsWith("/upload/")) {
+      const token = url.pathname.slice("/upload/".length);
+      if (!/^[a-f0-9]{64}$/.test(token)) {
+        return new Response("Not found", { status: 404 });
+      }
+      return handleVoiceoverUpload(request, token);
+    }
+
+    if (url.pathname === "/mcp") {
+      const authorization = request.headers.get("Authorization") ?? "";
+      const expected = `Bearer ${env.MCP_API_KEY}`;
+      if (authorization.length !== expected.length || !constantTimeEqual(authorization, expected)) {
+        return new Response("Unauthorized", {
+          status: 401,
+          headers: {
+            "WWW-Authenticate": 'Bearer realm="documentary-mcp"',
+            "Cache-Control": "no-store"
+          }
+        });
+      }
+      return mcpHandler(request, env, ctx);
+    }
+
+    return new Response("Not found", { status: 404 });
+  }
+};
+
+function constantTimeEqual(left: string, right: string): boolean {
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  }
+  return difference === 0;
+}
