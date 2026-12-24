@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 
-const SERVER_VERSION = "0.1.0";
+const SERVER_VERSION = "0.1.1";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const UPLOAD_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -180,6 +180,83 @@ function createServer() {
           ? JSON.parse(job.result_json)
           : null,
         events: events.results
+      });
+    }
+  );
+
+  server.registerTool(
+    "verify_job_storage",
+    {
+      description:
+        "Independently verify that media objects recorded for a documentary job exist in R2. Returns object size, content type, ETag and upload metadata.",
+      inputSchema: {
+        jobId: z.string().uuid()
+      }
+    },
+    async ({ jobId }) => {
+      const job = await env.DB.prepare(
+        "SELECT id, topic, voiceover_key, status, phase FROM jobs WHERE id = ?"
+      )
+        .bind(jobId)
+        .first<{
+          id: string;
+          topic: string;
+          voiceover_key: string | null;
+          status: string;
+          phase: string;
+        }>();
+
+      if (!job) return textResult({ ok: false, error: "Job not found", jobId });
+
+      const assetResult = await env.DB.prepare(
+        "SELECT id, asset_type, object_key, rights_status, created_at FROM job_assets WHERE job_id = ? ORDER BY created_at"
+      )
+        .bind(jobId)
+        .all<{
+          id: string;
+          asset_type: string;
+          object_key: string;
+          rights_status: string;
+          created_at: string;
+        }>();
+
+      const objectKeys = new Set<string>();
+      if (job.voiceover_key) objectKeys.add(job.voiceover_key);
+      for (const asset of assetResult.results) objectKeys.add(asset.object_key);
+
+      const objects = await Promise.all(
+        Array.from(objectKeys).map(async (objectKey) => {
+          const object = await env.ASSETS.head(objectKey);
+          return {
+            objectKey,
+            exists: Boolean(object),
+            sizeBytes: object?.size ?? null,
+            contentType: object?.httpMetadata?.contentType ?? null,
+            etag: object?.etag ?? null,
+            uploadedAt: object?.uploaded?.toISOString() ?? null,
+            customMetadata: object?.customMetadata ?? {}
+          };
+        })
+      );
+
+      return textResult({
+        ok: true,
+        jobId,
+        topic: job.topic,
+        status: job.status,
+        phase: job.phase,
+        voiceoverUploaded: Boolean(job.voiceover_key),
+        assetCount: assetResult.results.length,
+        objectCount: objects.length,
+        allObjectsPresent: objects.length > 0 && objects.every((object) => object.exists),
+        objects,
+        assets: assetResult.results.map((asset) => ({
+          assetId: asset.id,
+          assetType: asset.asset_type,
+          objectKey: asset.object_key,
+          rightsStatus: asset.rights_status,
+          createdAt: asset.created_at
+        }))
       });
     }
   );
