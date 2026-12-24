@@ -458,7 +458,7 @@ function createServer() {
       parameters.push(limit ?? 25);
 
       const result = await env.DB.prepare(
-        "SELECT id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, rights_review_note, review_status, review_note, width, height, file_size_bytes, mime_type, duration_seconds, downloaded_object_key, created_at FROM asset_candidates WHERE " +
+        "SELECT id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, rights_review_note, review_status, review_note, width, height, file_size_bytes, mime_type, duration_seconds, downloaded_object_key, created_at, (SELECT id FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS active_rights_review_id, (SELECT intended_use FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_intended_use, (SELECT evidence_url FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_evidence_url, (SELECT evidence_summary FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_evidence_summary, (SELECT reviewed_at FROM asset_rights_reviews rr WHERE rr.candidate_id = asset_candidates.id AND rr.superseded_at IS NULL LIMIT 1) AS rights_reviewed_at FROM asset_candidates WHERE " +
         conditions.join(" AND ") + " ORDER BY created_at DESC LIMIT ?"
       )
         .bind(...parameters)
@@ -671,6 +671,41 @@ function createServer() {
         userConfirmed: true,
         message: "Rights evidence snapshot recorded. Acquisition requires a current verified review matching the requested intended use."
       });
+    }
+  );
+
+  server.registerTool(
+    "list_asset_rights_reviews",
+    {
+      description: "Read the append-only rights evidence history for one candidate. Superseded reviews remain visible for audit.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateId: z.string().uuid(),
+        limit: z.number().int().min(1).max(50).optional()
+      }
+    },
+    async ({ jobId, candidateId, limit }) => {
+      const result = await env.DB.prepare(
+        "SELECT id, outcome, intended_use, evidence_url, evidence_summary, user_confirmation_note, user_confirmed, source_page_url_snapshot, license_name_snapshot, license_url_snapshot, rights_statement_snapshot, creator_snapshot, attribution_snapshot, reviewed_at, superseded_at, created_at FROM asset_rights_reviews WHERE job_id = ? AND candidate_id = ? ORDER BY reviewed_at DESC LIMIT ?"
+      ).bind(jobId, candidateId, limit ?? 25).all();
+      return textResult({ count: result.results.length, reviews: result.results });
+    }
+  );
+
+  server.registerTool(
+    "list_asset_candidate_research_history",
+    {
+      description: "List every research run that returned a candidate, preserving discovery history across candidate upserts.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateId: z.string().uuid()
+      }
+    },
+    async ({ jobId, candidateId }) => {
+      const result = await env.DB.prepare(
+        "SELECT r.id AS research_run_id, r.query, r.media_type, r.status, r.result_count, cr.first_seen_at, cr.last_seen_at FROM asset_candidate_research_runs cr JOIN asset_candidates c ON c.id = cr.candidate_id JOIN asset_research_runs r ON r.id = cr.research_run_id WHERE c.job_id = ? AND c.id = ? ORDER BY r.created_at DESC"
+      ).bind(jobId, candidateId).all();
+      return textResult({ count: result.results.length, history: result.results });
     }
   );
 
@@ -920,7 +955,7 @@ function createServer() {
   );
 
   server.registerTool(
-    "verify_asset_acquisition_storage",
+    "verify_asset_storage",
     {
       description: "Verify a recorded asset acquisition against its private R2 object using head(). Read-only; reports when manual reconciliation is needed.",
       inputSchema: {
