@@ -53,7 +53,8 @@ The tests exercise the same pure policy functions called by the Worker. They cov
 
 ## Asset source and rights policy
 
-- Openverse: image discovery. Openverse itself warns that its license metadata may be inaccurate; verify each selected work at its original source page.
+- Openverse: image discovery. Optional OAuth credentials are read from Worker secrets `OPENVERSE_CLIENT_ID` and `OPENVERSE_CLIENT_SECRET`; without them, requests remain anonymous and subject to the lower anonymous rate limit. Register an application through the Openverse API docs to obtain credentials. Openverse itself warns that its license metadata may be inaccurate; verify each selected work at its original source page.
+- Wikimedia Commons: requests identify this project with a descriptive User-Agent and include MediaWiki `maxlag=5` to avoid adding load when the API is lagging.
 - Wikimedia Commons: image and video discovery via the MediaWiki Action API. Use file-page metadata to inspect creator, credit and license fields.
 - Library of Congress: photo and film/video discovery via its public JSON API. A Library of Congress result is not automatically cleared for commercial reuse; keep item-level Rights Advisory/Rights and Access information.
 
@@ -84,6 +85,7 @@ For automated deployment, add the following GitHub Actions repository secrets. T
 - `CLOUDFLARE_API_TOKEN`: restricted Cloudflare token for Worker deployment.
 - `CLOUDFLARE_ACCOUNT_ID`: target Cloudflare account identifier.
 - `MCP_API_KEY`: private bearer key used by Claude's custom connector.
+- `OPENVERSE_CLIENT_ID` and `OPENVERSE_CLIENT_SECRET` (optional): registered Openverse API OAuth credentials. If both are present, deployments bind them as Worker secrets; otherwise Openverse remains anonymous.
 
 ## D1 migrations
 

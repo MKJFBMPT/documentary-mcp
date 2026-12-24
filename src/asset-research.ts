@@ -1,3 +1,5 @@
+import { env } from "cloudflare:workers";
+import { createOpenverseTokenProvider, providerHeaders } from "./asset-provider-client.js";
 import { selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
@@ -145,12 +147,23 @@ function getExtValue(ext: Record<string, unknown> | undefined, key: string): str
   return cleanText(value);
 }
 
-async function fetchJson(url: URL, provider: string, timeoutMs = 12000): Promise<Record<string, any>> {
+const providerEnv = env as typeof env & {
+  OPENVERSE_CLIENT_ID?: string;
+  OPENVERSE_CLIENT_SECRET?: string;
+};
+const getOpenverseAccessToken = createOpenverseTokenProvider({
+  clientId: providerEnv.OPENVERSE_CLIENT_ID,
+  clientSecret: providerEnv.OPENVERSE_CLIENT_SECRET
+});
+
+async function fetchJson(
+  url: URL,
+  provider: string,
+  timeoutMs = 12000,
+  extraHeaders: Record<string, string> = {}
+): Promise<Record<string, any>> {
   const response = await fetch(url, {
-    headers: {
-      Accept: "application/json",
-      "User-Agent": "DocumentaryMCP/0.2 (https://github.com/MKJFBMPT/documentary-mcp)"
-    },
+    headers: providerHeaders(extraHeaders),
     signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) {
@@ -175,7 +188,13 @@ async function searchOpenverse(query: string, limit: number): Promise<AssetCandi
   const url = new URL("https://api.openverse.org/v1/images/");
   url.searchParams.set("q", query);
   url.searchParams.set("page_size", String(limit));
-  const data = await fetchJson(url, "Openverse");
+  const accessToken = await getOpenverseAccessToken();
+  const data = await fetchJson(
+    url,
+    "Openverse",
+    12000,
+    accessToken ? { Authorization: "Bearer " + accessToken } : {}
+  );
   const results = Array.isArray(data.results) ? data.results : [];
 
   return results.map((item: Record<string, any>) => {
@@ -233,6 +252,8 @@ async function searchWikimedia(
   url.searchParams.set("iiurlwidth", "420");
   url.searchParams.set("format", "json");
   url.searchParams.set("formatversion", "2");
+  // Ask MediaWiki to shed load rather than serving stale/high-lag results.
+  url.searchParams.set("maxlag", "5");
 
   let data: Record<string, any>;
   try {

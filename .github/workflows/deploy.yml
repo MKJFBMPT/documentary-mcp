@@ -45,12 +45,22 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           MCP_API_KEY: ${{ secrets.MCP_API_KEY }}
+          OPENVERSE_CLIENT_ID: ${{ secrets.OPENVERSE_CLIENT_ID }}
+          OPENVERSE_CLIENT_SECRET: ${{ secrets.OPENVERSE_CLIENT_SECRET }}
         run: |
           if [[ -z "$CLOUDFLARE_API_TOKEN" || -z "$CLOUDFLARE_ACCOUNT_ID" || -z "$MCP_API_KEY" ]]; then
             echo "::notice::Build passed. Deployment skipped until CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID, and MCP_API_KEY are added as repository Actions secrets."
             exit 0
           fi
-          node --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync(".secrets.json", JSON.stringify({ MCP_API_KEY: process.env.MCP_API_KEY }));'
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          const secrets = { MCP_API_KEY: process.env.MCP_API_KEY };
+          if (process.env.OPENVERSE_CLIENT_ID && process.env.OPENVERSE_CLIENT_SECRET) {
+            secrets.OPENVERSE_CLIENT_ID = process.env.OPENVERSE_CLIENT_ID;
+            secrets.OPENVERSE_CLIENT_SECRET = process.env.OPENVERSE_CLIENT_SECRET;
+          }
+          fs.writeFileSync(".secrets.json", JSON.stringify(secrets));
+          NODE
           npx cf deploy --prebuilt --secrets-file .secrets.json
 
       - name: Smoke test deployed MCP
