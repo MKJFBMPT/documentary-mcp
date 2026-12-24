@@ -2,23 +2,19 @@
 
 A remote, cloud-hosted MCP server for documentary production. Claude Web is the controller; this service stores job state and media in Cloudflare.
 
-## v0.1 scope
+## Current scope: v0.2.0
 
 - Remote MCP endpoint at `/mcp` using Cloudflare Agents SDK `createMcpHandler`.
-- Bearer API-key authentication.
+- Bearer API-key authentication for Claude Web.
 - D1 job and event tracking.
-- R2 voice-over storage.
+- R2 voice-over storage and independent object verification.
 - One-time, expiring browser upload links for voice-over audio.
-- Health endpoint at `/health`.
+- Free-first asset discovery from Openverse, Wikimedia Commons and the Library of Congress.
+- Normalized asset candidate metadata, provider status and source/rights provenance in D1.
+- Visual candidate review state and explicit, user-confirmed rights-review state.
+- Bounded visual previews returned as MCP image content.
 
-This is the foundation release. It does **not** yet perform research, asset discovery, editing, or video rendering. Those capabilities will be added in later versions.
-
-## Cloud resources
-
-- Worker: `documentary-mcp`
-- D1: `documentary-mcp-db`
-- R2: `documentary-mcp-assets`
-- Public Worker base URL: `https://documentary-mcp.152mkjishh.workers.dev`
+The current v0.2.0 scope discovers and catalogs candidate assets. It does not yet download research assets or render video. No new paid service or API key is required for the initial providers.
 
 ## MCP tools
 
@@ -28,8 +24,21 @@ This is the foundation release. It does **not** yet perform research, asset disc
 | `create_documentary_job` | Create job and issue voice-over upload link |
 | `create_voiceover_upload` | Create a replacement one-time upload link |
 | `get_job_status` | Read job state and recent events |
-| `verify_job_storage` | Independently check that the job's media objects exist in R2 |
+| `verify_job_storage` | Independently check that the job's recorded media objects exist in R2 |
 | `list_recent_jobs` | List recent jobs |
+| `search_documentary_assets` | Search free-first sources and store normalized candidates in D1 |
+| `list_asset_candidates` | List candidates with source and rights metadata |
+| `preview_asset_batch` | Return up to 10 candidate thumbnails for Claude's visual review |
+| `review_asset_candidates` | Record visual approve/reject decisions; does not clear rights |
+| `set_asset_rights_status` | Record an explicitly user-confirmed item-level rights decision |
+
+## Asset source and rights policy
+
+- Openverse: image discovery. Openverse itself warns that its license metadata may be inaccurate; verify each selected work at its original source page.
+- Wikimedia Commons: image and video discovery via the MediaWiki Action API. Use file-page metadata to inspect creator, credit and license fields.
+- Library of Congress: photo and film/video discovery via its public JSON API. A Library of Congress result is not automatically cleared for commercial reuse; keep item-level Rights Advisory/Rights and Access information.
+
+Candidate visual approval is not legal approval. Candidate rights stay `pending` or `unknown` until the user confirms the individual asset's rights evidence. Assets marked `restricted` must not be used. No asset download tool is enabled in this release.
 
 ## Upload flow
 
@@ -37,7 +46,7 @@ This is the foundation release. It does **not** yet perform research, asset disc
 2. The MCP returns a one-time upload URL.
 3. The user opens that URL and uploads the narration audio.
 4. The Worker stores the audio in R2 and records its object key in D1.
-5. Claude calls `get_job_status` to verify the upload.
+5. Claude calls `get_job_status` and `verify_job_storage` to verify metadata and object existence.
 
 Upload links expire after 24 hours and can be used once. The current upload limit is 100 MB.
 
@@ -53,18 +62,18 @@ The project uses the Cloudflare CLI (`cf`), not Wrangler.
 
 For automated deployment, add the following GitHub Actions repository secrets. The workflow builds and validates every push; it deploys only when all three secrets are present.
 
-GitHub Actions deploys pushes to `main`. Add these repository secrets before enabling deployment:
-
-- `CLOUDFLARE_API_TOKEN`: restricted Cloudflare API token for Worker deployment.
-- `CLOUDFLARE_ACCOUNT_ID`: the target Cloudflare account ID.
-- `MCP_API_KEY`: a private key used by Claude's custom connector.
+- `CLOUDFLARE_API_TOKEN`: restricted Cloudflare token for Worker deployment.
+- `CLOUDFLARE_ACCOUNT_ID`: target Cloudflare account identifier.
+- `MCP_API_KEY`: private bearer key used by Claude's custom connector.
 
 ## D1 migrations
 
-The initial schema already exists in the provisioned D1 database. SQL history is kept in `migrations/`. Migration 0002 adds one-time upload tokens and asset metadata.
+SQL migration history is stored in `migrations/` and tracked in `schema_migrations`. Migration 0003 adds the asset research run and candidate catalog tables.
 
-## Security
+## Security and rights
 
 - API keys are stored as Worker secrets, never in source.
 - Voice-over upload links are random, hashed in D1, single-use, and expire after 24 hours.
 - R2 objects are private; no public bucket access is enabled.
+- Original source URLs, creator/attribution fields and license metadata are retained for provenance.
+- The system does not make legal determinations; item-level reuse rights must be reviewed and explicitly confirmed by the user.
