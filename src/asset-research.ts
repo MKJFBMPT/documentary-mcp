@@ -376,7 +376,8 @@ async function searchLibraryOfCongress(
       return {
         format,
         results: data.results as Array<Record<string, any>>,
-        elapsedMs: Date.now() - startedAt
+        elapsedMs: Date.now() - startedAt,
+        timeoutMs
       };
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -398,6 +399,7 @@ async function searchLibraryOfCongress(
     format: { slug: string; type: "image" | "video" };
     results: Array<Record<string, any>>;
     elapsedMs: number;
+    timeoutMs: number;
   }> = [];
   const formatDiagnostics: Record<string, unknown> = {};
   const failures: string[] = [];
@@ -415,7 +417,8 @@ async function searchLibraryOfCongress(
         status: "success",
         rawResultCount: result.value.results.length,
         ...imageUrlCounts,
-        elapsedMs: result.value.elapsedMs
+        elapsedMs: result.value.elapsedMs,
+        timeoutMs: result.value.timeoutMs
       };
     } else {
       const failure = result.reason instanceof Error
