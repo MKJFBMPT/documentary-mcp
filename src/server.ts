@@ -789,7 +789,7 @@ function createServer() {
       }
 
       const existingAcquisition = await env.DB.prepare(
-        "SELECT id, status, object_key, byte_count, content_type, r2_etag FROM asset_acquisitions WHERE candidate_id = ? AND media_url_snapshot = ? AND rights_review_id = ? AND status IN ('requested','fetching','validating','stored') ORDER BY created_at DESC LIMIT 1"
+        "SELECT id, status, object_key, byte_count, content_type, r2_etag, updated_at FROM asset_acquisitions WHERE candidate_id = ? AND media_url_snapshot = ? AND rights_review_id = ? AND status IN ('requested','fetching','validating','stored') ORDER BY created_at DESC LIMIT 1"
       ).bind(candidateId, mediaUrl, reviewId).first<Record<string, unknown>>();
       if (existingAcquisition?.status === "stored" && typeof existingAcquisition.object_key === "string") {
         const existingObject = await env.ASSETS.head(existingAcquisition.object_key);
@@ -805,14 +805,28 @@ function createServer() {
             etag: existingObject.etag
           });
         }
-        await env.DB.prepare(
-          "UPDATE asset_acquisitions SET status = 'failed', failure_code = 'stored_object_missing_or_mismatch', failure_message = 'Previously stored object failed verification.', updated_at = ? WHERE id = ?"
-        ).bind(new Date().toISOString(), existingAcquisition.id).run();
+        const recoveryAt = new Date().toISOString();
+        await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE asset_acquisitions SET status = 'failed', failure_code = 'stored_object_missing_or_mismatch', failure_message = 'Previously stored object failed verification.', updated_at = ? WHERE id = ?"
+          ).bind(recoveryAt, existingAcquisition.id),
+          env.DB.prepare(
+            "UPDATE asset_candidates SET downloaded_object_key = NULL, updated_at = ? WHERE id = ? AND downloaded_object_key = ?"
+          ).bind(recoveryAt, candidateId, existingAcquisition.object_key)
+        ]);
       } else if (existingAcquisition) {
-        return textResult({
-          ok: false, status: "in_progress", acquisitionId: existingAcquisition.id,
-          message: "An acquisition attempt for this candidate and rights review is already in progress."
-        });
+        const previousUpdatedAt = Date.parse(String(existingAcquisition.updated_at ?? ""));
+        const stale = Number.isFinite(previousUpdatedAt) && Date.now() - previousUpdatedAt > 5 * 60 * 1000;
+        if (!stale) {
+          return textResult({
+            ok: false, status: "in_progress", acquisitionId: existingAcquisition.id,
+            message: "An acquisition attempt for this candidate and rights review is already in progress."
+          });
+        }
+        const recoveryAt = new Date().toISOString();
+        await env.DB.prepare(
+          "UPDATE asset_acquisitions SET status = 'failed', failure_code = 'stale_attempt_recovered', failure_message = 'Previous attempt did not complete; retry is now permitted.', finished_at = ?, updated_at = ? WHERE id = ? AND status IN ('requested','fetching','validating')"
+        ).bind(recoveryAt, recoveryAt, existingAcquisition.id).run();
       }
 
       await env.DB.prepare(
