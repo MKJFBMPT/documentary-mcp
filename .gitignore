@@ -1,0 +1,12 @@
+node_modules/
+.cloudflare/
+.cloudflare/
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+.secrets.json
+dist/
+coverage/
+.DS_Store
