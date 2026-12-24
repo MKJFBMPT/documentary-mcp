@@ -45,6 +45,8 @@ test("treats small 314x420 preview images as thumbnails, not full-size media", (
   ]);
   assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/small.jpg");
   assert.equal(result.mediaUrl, null);
+  assert.equal(result.width, 314);
+  assert.equal(result.height, 420);
 });
 
 test("extracts full-resolution image files from item resource metadata", () => {
