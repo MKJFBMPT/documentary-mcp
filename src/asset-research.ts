@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { createOpenverseTokenProvider, createProviderCooldownGuard, providerHeaders } from "./asset-provider-client.js";
-import { collectLocImageVariants, selectLocImageVariants } from "./loc-image-policy.js";
+import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
