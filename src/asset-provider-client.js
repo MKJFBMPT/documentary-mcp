@@ -9,11 +9,54 @@ export function providerHeaders(extra = {}) {
   };
 }
 
+export function parseRetryAfterMs(value, nowMs = Date.now()) {
+  if (value === null || value === undefined) return null;
+  const raw = String(value).trim();
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const seconds = Number(raw);
+    return Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds * 1000)) : null;
+  }
+  const timestamp = Date.parse(raw);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - nowMs) : null;
+}
+
+export function createProviderCooldownGuard({
+  provider,
+  readCooldownUntil,
+  writeCooldownUntil,
+  now = () => Date.now()
+}) {
+  return {
+    async assertAvailable() {
+      const cooldownUntil = Number(await readCooldownUntil());
+      if (Number.isFinite(cooldownUntil) && cooldownUntil > now()) {
+        const retryAfterMs = cooldownUntil - now();
+        const error = new Error(
+          provider + " request blocked by server-side cooldown; retry after " +
+          Math.ceil(retryAfterMs / 1000) + " seconds."
+        );
+        error.name = "ProviderCooldownError";
+        error.retryAt = cooldownUntil;
+        error.retryAfterMs = retryAfterMs;
+        throw error;
+      }
+    },
+    async recordRetryAfter(headerValue, fallbackSeconds = 60) {
+      const durationMs = parseRetryAfterMs(headerValue, now()) ?? fallbackSeconds * 1000;
+      const retryAt = now() + durationMs;
+      await writeCooldownUntil(retryAt, Math.ceil(durationMs / 1000));
+      return retryAt;
+    }
+  };
+}
+
 export function createOpenverseTokenProvider({
   clientId,
   clientSecret,
   fetchImpl = fetch,
-  now = () => Date.now()
+  now = () => Date.now(),
+  onRateLimit = async () => {}
 }) {
   let cachedToken = null;
   let expiresAt = 0;
@@ -38,6 +81,7 @@ export function createOpenverseTokenProvider({
     });
     if (!response.ok) {
       const retryAfter = response.headers.get("retry-after");
+      if (response.status === 429) await onRateLimit(retryAfter);
       throw new Error(
         "Openverse token request returned HTTP " + response.status +
         (retryAfter ? " (Retry-After: " + retryAfter + " seconds)" : "")
