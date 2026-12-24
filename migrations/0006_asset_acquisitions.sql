@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS asset_acquisitions (
   id TEXT PRIMARY KEY,
   candidate_id TEXT NOT NULL REFERENCES asset_candidates(id) ON DELETE CASCADE,
   job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
-  rights_review_id TEXT NOT NULL REFERENCES asset_rights_reviews(id),
+  rights_review_id TEXT REFERENCES asset_rights_reviews(id),
   attempt_number INTEGER NOT NULL CHECK (attempt_number >= 1),
   intended_use TEXT NOT NULL CHECK (intended_use IN ('commercial_video','noncommercial_video')),
   status TEXT NOT NULL CHECK (status IN ('requested','fetching','validating','stored','blocked','failed','cancelled')),
@@ -35,7 +35,8 @@ CREATE INDEX IF NOT EXISTS idx_asset_acquisitions_candidate
 CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_acquisitions_idempotent
   ON asset_acquisitions(candidate_id, media_url_snapshot, rights_review_id)
   WHERE status IN ('requested','fetching','validating','stored')
-    AND media_url_snapshot IS NOT NULL;
+    AND media_url_snapshot IS NOT NULL
+    AND rights_review_id IS NOT NULL;
 
 INSERT OR IGNORE INTO schema_migrations(version, description)
 VALUES (6, 'Controlled asset acquisition attempts and R2 provenance');
