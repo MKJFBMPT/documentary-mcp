@@ -74,6 +74,55 @@ function asNumber(value: unknown): number | null {
   return Number.isFinite(number) && number > 0 ? Math.round(number) : null;
 }
 
+function safeLocUrl(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  let candidate = value.trim();
+  if (candidate.startsWith("//")) candidate = "https:" + candidate;
+  if (candidate.startsWith("http://")) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.hostname === "loc.gov" || parsed.hostname.endsWith(".loc.gov")) {
+        candidate = "https://" + candidate.slice("http://".length);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return safeUrl(candidate);
+}
+
+function locImageUrls(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  return values
+    .map((entry) => safeLocUrl(entry))
+    .filter((entry): entry is string => Boolean(entry));
+}
+
+function locImageDimensions(value: string | null): { width: number | null; height: number | null } {
+  if (!value) return { width: null, height: null };
+  const width = /(?:[?#&])w=(\\d+)/i.exec(value);
+  const height = /(?:[?#&])h=(\\d+)/i.exec(value);
+  return {
+    width: width ? asNumber(width[1]) : null,
+    height: height ? asNumber(height[1]) : null
+  };
+}
+
+function locMimeType(value: string | null): string | null {
+  if (!value) return null;
+  const pathname = value.split(/[?#]/, 1)[0].toLowerCase();
+  const extension = /\\.([a-z0-9]+)$/.exec(pathname)?.[1];
+  const mimeTypes: Record<string, string> = {
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    png: "image/png",
+    gif: "image/gif",
+    tif: "image/tiff",
+    tiff: "image/tiff"
+  };
+  return extension ? mimeTypes[extension] ?? null : null;
+}
+
 function classifyRights(license: string | null, statement: string | null):
   "pending" | "restricted" | "unknown" {
   const text = (license ?? "") + " " + (statement ?? "");
@@ -95,13 +144,13 @@ function getExtValue(ext: Record<string, unknown> | undefined, key: string): str
   return cleanText(value);
 }
 
-async function fetchJson(url: URL, provider: string): Promise<Record<string, any>> {
+async function fetchJson(url: URL, provider: string, timeoutMs = 12000): Promise<Record<string, any>> {
   const response = await fetch(url, {
     headers: {
       Accept: "application/json",
       "User-Agent": "DocumentaryMCP/0.2 (https://github.com/MKJFBMPT/documentary-mcp)"
     },
-    signal: AbortSignal.timeout(12000)
+    signal: AbortSignal.timeout(timeoutMs)
   });
   if (!response.ok) {
     const retryAfter = response.headers.get("retry-after");
@@ -184,13 +233,36 @@ async function searchWikimedia(
   url.searchParams.set("format", "json");
   url.searchParams.set("formatversion", "2");
 
-  const data = await fetchJson(url, "Wikimedia Commons");
+  let data: Record<string, any>;
+  try {
+    data = await fetchJson(url, "Wikimedia Commons");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      candidates: [],
+      status: "failed",
+      error: message.slice(0, 500),
+      diagnostics: {
+        failureStage: "api_request",
+        apiError: message.slice(0, 300),
+        searchBackend: "Wikimedia Commons MediaWiki Action API"
+      }
+    };
+  }
   const rawPages = data.query?.pages;
   if (!rawPages) {
-    throw new Error(
+    const message =
       "Wikimedia Commons response had no query.pages. Top-level fields: " +
-      Object.keys(data).slice(0, 12).join(", ")
-    );
+      Object.keys(data).slice(0, 12).join(", ");
+    return {
+      candidates: [],
+      status: "failed",
+      error: message,
+      diagnostics: {
+        failureStage: "response_normalization",
+        topLevelFields: Object.keys(data).slice(0, 12)
+      }
+    };
   }
 
   const pages = Array.isArray(rawPages)
@@ -291,17 +363,24 @@ async function searchLibraryOfCongress(
     const url = new URL("https://www.loc.gov/" + format.slug + "/");
     url.searchParams.set("q", query);
     url.searchParams.set("fo", "json");
+    url.searchParams.set("at", "results,pagination");
     url.searchParams.set("c", String(limit));
-    const data = await fetchJson(url, "Library of Congress " + format.slug);
+    const startedAt = Date.now();
+    const data = await fetchJson(url, "Library of Congress " + format.slug, 18000);
     if (!Array.isArray(data.results)) {
       throw new Error("Library of Congress " + format.slug + " response had no results array.");
     }
-    return { format, results: data.results as Array<Record<string, any>> };
+    return {
+      format,
+      results: data.results as Array<Record<string, any>>,
+      elapsedMs: Date.now() - startedAt
+    };
   }));
 
   const successfulBatches: Array<{
     format: { slug: string; type: "image" | "video" };
     results: Array<Record<string, any>>;
+    elapsedMs: number;
   }> = [];
   const formatDiagnostics: Record<string, unknown> = {};
   const failures: string[] = [];
@@ -310,9 +389,16 @@ async function searchLibraryOfCongress(
     const format = formats[index];
     if (result.status === "fulfilled") {
       successfulBatches.push(result.value);
+      const imageUrlCounts = result.value.results.reduce((counts, item) => {
+        if (locImageUrls(item.image_url).length > 0) counts.withImageUrl += 1;
+        else counts.withoutImageUrl += 1;
+        return counts;
+      }, { withImageUrl: 0, withoutImageUrl: 0 });
       formatDiagnostics[format.slug] = {
         status: "success",
-        rawResultCount: result.value.results.length
+        rawResultCount: result.value.results.length,
+        ...imageUrlCounts,
+        elapsedMs: result.value.elapsedMs
       };
     } else {
       const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
@@ -330,17 +416,27 @@ async function searchLibraryOfCongress(
 
   const candidates = successfulBatches.flatMap(({ format, results }) =>
     results.flatMap((item) => {
-      const sourcePageUrl = safeUrl(item.url) ?? safeUrl(item.id);
+      const sourcePageUrl = safeLocUrl(item.url) ?? safeLocUrl(item.id);
       if (!sourcePageUrl) return [];
+
+      // LoC's image_url is an array of size variants and can contain protocol-relative URLs.
+      const imageUrls = locImageUrls(item.image_url);
+      const thumbnailUrl =
+        imageUrls.find((url) => /(?:_150px\\.|[?#]h=150(?:&|$))/i.test(url)) ??
+        imageUrls[0] ??
+        null;
+      const mediaUrl = format.type === "image"
+        ? imageUrls[imageUrls.length - 1] ?? null
+        : null;
+      const dimensions = locImageDimensions(mediaUrl ?? thumbnailUrl);
 
       const rightsRaw = item.rights ?? item.rights_advisory ?? item.rights_statement ?? null;
       const rightsStatement = Array.isArray(rightsRaw)
-        ? rightsRaw.map((entry) => cleanText(entry)).filter(Boolean).join("; ")
+        ? rightsRaw.map((entry: unknown) => cleanText(entry)).filter(Boolean).join("; ")
         : cleanText(rightsRaw);
-      const thumbnailUrl = safeUrl(item.image_url);
       const contributors = Array.isArray(item.contributors)
         ? item.contributors.map((entry: unknown) => cleanText(entry)).filter(Boolean).join("; ")
-        : cleanText(item.contributor);
+        : cleanText(item.contributor ?? item.contributor_names);
 
       return [{
         provider: "library_of_congress" as const,
@@ -349,7 +445,7 @@ async function searchLibraryOfCongress(
         description: cleanText(item.description),
         assetType: format.type,
         sourcePageUrl,
-        mediaUrl: null,
+        mediaUrl,
         thumbnailUrl,
         creator: contributors,
         sourceDate: cleanText(item.date),
@@ -358,19 +454,28 @@ async function searchLibraryOfCongress(
         rightsStatement,
         attributionText: "Library of Congress" + (contributors ? "; " + contributors : ""),
         rightsStatus: classifyRights(null, rightsStatement),
-        width: null,
-        height: null,
+        width: dimensions.width,
+        height: dimensions.height,
         fileSizeBytes: null,
-        mimeType: null,
+        mimeType: format.type === "image" ? locMimeType(mediaUrl) : null,
         durationSeconds: null,
         providerMetadata: {
           collection: cleanText(item.partof),
           accessRestricted: Boolean(item.access_restricted),
-          resourceCount: Array.isArray(item.resources) ? item.resources.length : null
+          resourceCount: Array.isArray(item.resources) ? item.resources.length : null,
+          imageVariantCount: imageUrls.length
         }
       } satisfies AssetCandidateDraft];
     })
   );
+
+  const candidateCountsByFormat = successfulBatches.reduce((counts, batch) => {
+    counts[batch.format.slug] = candidates.filter((candidate) =>
+      candidate.providerMetadata.collection === null ||
+      candidate.assetType === batch.format.type
+    ).length;
+    return counts;
+  }, {} as Record<string, number>);
 
   return {
     candidates,
@@ -378,7 +483,9 @@ async function searchLibraryOfCongress(
     error: failures.length > 0 ? failures.join("; ").slice(0, 500) : undefined,
     diagnostics: {
       formats: formatDiagnostics,
-      candidateCount: candidates.length
+      candidateCount: candidates.length,
+      candidatesWithThumbnail: candidates.filter((candidate) => Boolean(candidate.thumbnailUrl)).length,
+      candidatesWithMediaUrl: candidates.filter((candidate) => Boolean(candidate.mediaUrl)).length
     }
   };
 }
