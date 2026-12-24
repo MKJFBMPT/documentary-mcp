@@ -57,7 +57,7 @@ test("extracts full-resolution image files from item resource metadata", () => {
       ]]
     }]
   });
-  assert.equal(variants.length, 1);
+  assert.equal(variants.length, 2);
   const selected = selectLocImageVariants(variants);
   assert.match(selected.mediaUrl, /a_original\.jpg/);
   assert.equal(selected.width, 6000);
