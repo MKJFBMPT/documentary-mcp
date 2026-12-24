@@ -366,7 +366,8 @@ async function searchLibraryOfCongress(
     url.searchParams.set("at", "results,pagination");
     url.searchParams.set("c", String(limit));
     const startedAt = Date.now();
-    const timeoutMs = 18000;
+    // LoC search can be slow under upstream load; keep the bound below typical MCP client deadlines.
+    const timeoutMs = 28000;
     try {
       const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
       if (!Array.isArray(data.results)) {
