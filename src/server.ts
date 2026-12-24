@@ -386,7 +386,7 @@ form.addEventListener("submit", async (event) => {
       assetId,
       objectKey,
       fileName: safeName,
-      sizeBytes: file.size
+      sizeBytes: contentLength
     }))
   ]);
 
