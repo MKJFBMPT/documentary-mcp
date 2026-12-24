@@ -26,9 +26,17 @@ export interface AssetCandidateDraft {
 }
 
 export interface ProviderStatus {
-  status: "success" | "failed" | "skipped";
+  status: "success" | "partial" | "failed" | "skipped";
   count: number;
   error?: string;
+  diagnostics?: Record<string, unknown>;
+}
+
+interface ProviderSearchResult {
+  candidates: AssetCandidateDraft[];
+  status: "success" | "partial" | "failed";
+  error?: string;
+  diagnostics?: Record<string, unknown>;
 }
 
 export interface AssetDiscoveryResult {
@@ -96,9 +104,21 @@ async function fetchJson(url: URL, provider: string): Promise<Record<string, any
     signal: AbortSignal.timeout(12000)
   });
   if (!response.ok) {
-    throw new Error(provider + " returned HTTP " + response.status);
+    const retryAfter = response.headers.get("retry-after");
+    throw new Error(
+      provider + " returned HTTP " + response.status +
+      (retryAfter ? " (Retry-After: " + retryAfter + " seconds)" : "")
+    );
   }
-  return await response.json() as Record<string, any>;
+  const data = await response.json() as Record<string, any>;
+  if (data.error) {
+    const apiError = data.error as Record<string, unknown>;
+    throw new Error(
+      provider + " API error " + String(apiError.code ?? "unknown") +
+      ": " + String(apiError.info ?? apiError.message ?? "Unspecified API error")
+    );
+  }
+  return data;
 }
 
 async function searchOpenverse(query: string, limit: number): Promise<AssetCandidateDraft[]> {
@@ -151,7 +171,7 @@ async function searchWikimedia(
   query: string,
   mediaType: AssetMediaType,
   limit: number
-): Promise<AssetCandidateDraft[]> {
+): Promise<ProviderSearchResult> {
   const url = new URL("https://commons.wikimedia.org/w/api.php");
   url.searchParams.set("action", "query");
   url.searchParams.set("generator", "search");
@@ -163,18 +183,35 @@ async function searchWikimedia(
   url.searchParams.set("iiurlwidth", "420");
   url.searchParams.set("format", "json");
   url.searchParams.set("formatversion", "2");
-  const data = await fetchJson(url, "Wikimedia Commons");
-  const pages = Array.isArray(data.query?.pages)
-    ? data.query.pages
-    : Object.values(data.query?.pages ?? {}) as Array<Record<string, any>>;
 
-  return (pages as Array<Record<string, any>>).flatMap((page) => {
+  const data = await fetchJson(url, "Wikimedia Commons");
+  const rawPages = data.query?.pages;
+  if (!rawPages) {
+    throw new Error(
+      "Wikimedia Commons response had no query.pages. Top-level fields: " +
+      Object.keys(data).slice(0, 12).join(", ")
+    );
+  }
+
+  const pages = Array.isArray(rawPages)
+    ? rawPages
+    : Object.values(rawPages) as Array<Record<string, any>>;
+  let pagesWithImageInfo = 0;
+  let missingSourcePageUrl = 0;
+  let filteredByMediaType = 0;
+
+  const candidates = (pages as Array<Record<string, any>>).flatMap((page) => {
     const info = Array.isArray(page.imageinfo) ? page.imageinfo[0] : null;
     if (!info) return [];
+    pagesWithImageInfo += 1;
+
     const mimeType = cleanText(info.mime);
     const assetType = mimeType?.startsWith("video/") ? "video" :
       mimeType?.startsWith("image/") ? "image" : "unknown";
-    if (mediaType !== "both" && assetType !== mediaType) return [];
+    if (mediaType !== "both" && assetType !== mediaType) {
+      filteredByMediaType += 1;
+      return [];
+    }
 
     const ext = info.extmetadata as Record<string, unknown> | undefined;
     const licenseName = getExtValue(ext, "LicenseShortName");
@@ -183,13 +220,20 @@ async function searchWikimedia(
     const credit = getExtValue(ext, "Credit");
     const rightsStatement = getExtValue(ext, "UsageTerms") ??
       getExtValue(ext, "Copyrighted");
-    const sourcePageUrl = safeUrl(info.descriptionurl);
-    if (!sourcePageUrl) return [];
+    const title = String(page.title ?? "File:Untitled");
+    const fallbackTitleUrl =
+      "https://commons.wikimedia.org/wiki/" +
+      encodeURIComponent(title.replace(/ /g, "_"));
+    const sourcePageUrl = safeUrl(info.descriptionurl) ?? safeUrl(fallbackTitleUrl);
+    if (!sourcePageUrl) {
+      missingSourcePageUrl += 1;
+      return [];
+    }
 
     return [{
       provider: "wikimedia_commons" as const,
-      providerAssetId: String(page.title ?? page.pageid),
-      title: cleanText(page.title)?.replace(/^File:/i, "") ?? "Untitled Commons file",
+      providerAssetId: String(page.pageid ?? title),
+      title: cleanText(title)?.replace(/^File:/i, "") ?? "Untitled Commons file",
       description: getExtValue(ext, "ImageDescription"),
       assetType,
       sourcePageUrl,
@@ -212,70 +256,131 @@ async function searchWikimedia(
         attributionRequired: getExtValue(ext, "AttributionRequired"),
         restrictions: getExtValue(ext, "Restrictions")
       }
-    }];
+    } satisfies AssetCandidateDraft];
   });
+
+  const warnings = data.warnings ? Object.keys(data.warnings) : [];
+  const parseIssue = pages.length > 0 && candidates.length === 0;
+  return {
+    candidates,
+    status: parseIssue ? "partial" : "success",
+    error: parseIssue
+      ? "Search returned file pages but none could be normalized; inspect diagnostics."
+      : undefined,
+    diagnostics: {
+      rawPageCount: pages.length,
+      pagesWithImageInfo,
+      candidateCount: candidates.length,
+      filteredByMediaType,
+      missingSourcePageUrl,
+      apiWarnings: warnings
+    }
+  };
 }
 
 async function searchLibraryOfCongress(
   query: string,
   mediaType: AssetMediaType,
   limit: number
-): Promise<AssetCandidateDraft[]> {
+): Promise<ProviderSearchResult> {
   const formats: Array<{ slug: string; type: "image" | "video" }> = [];
   if (mediaType === "image" || mediaType === "both") formats.push({ slug: "photos", type: "image" });
   if (mediaType === "video" || mediaType === "both") formats.push({ slug: "film-and-videos", type: "video" });
 
-  const batches = await Promise.all(formats.map(async (format) => {
+  const batches = await Promise.allSettled(formats.map(async (format) => {
     const url = new URL("https://www.loc.gov/" + format.slug + "/");
     url.searchParams.set("q", query);
     url.searchParams.set("fo", "json");
     url.searchParams.set("c", String(limit));
-    url.searchParams.set("at", "results");
-    const data = await fetchJson(url, "Library of Congress");
-    return { format, results: Array.isArray(data.results) ? data.results : [] };
+    const data = await fetchJson(url, "Library of Congress " + format.slug);
+    if (!Array.isArray(data.results)) {
+      throw new Error("Library of Congress " + format.slug + " response had no results array.");
+    }
+    return { format, results: data.results as Array<Record<string, any>> };
   }));
 
-  return batches.flatMap(({ format, results }) => results.map((item: Record<string, any>) => {
-    const sourcePageUrl = safeUrl(item.url) ?? safeUrl(item.id);
-    if (!sourcePageUrl) return null;
+  const successfulBatches: Array<{
+    format: { slug: string; type: "image" | "video" };
+    results: Array<Record<string, any>>;
+  }> = [];
+  const formatDiagnostics: Record<string, unknown> = {};
+  const failures: string[] = [];
 
-    const rightsRaw = item.rights ?? item.rights_advisory ?? item.rights_statement ?? null;
-    const rightsStatement = Array.isArray(rightsRaw)
-      ? rightsRaw.map((entry) => cleanText(entry)).filter(Boolean).join("; ")
-      : cleanText(rightsRaw);
-    const thumbnailUrl = safeUrl(item.image_url);
-    const contributors = Array.isArray(item.contributors)
-      ? item.contributors.map((entry: unknown) => cleanText(entry)).filter(Boolean).join("; ")
-      : cleanText(item.contributor);
+  batches.forEach((result, index) => {
+    const format = formats[index];
+    if (result.status === "fulfilled") {
+      successfulBatches.push(result.value);
+      formatDiagnostics[format.slug] = {
+        status: "success",
+        rawResultCount: result.value.results.length
+      };
+    } else {
+      const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      failures.push(format.slug + ": " + message);
+      formatDiagnostics[format.slug] = {
+        status: "failed",
+        error: message.slice(0, 300)
+      };
+    }
+  });
 
-    return {
-      provider: "library_of_congress" as const,
-      providerAssetId: String(item.id ?? sourcePageUrl),
-      title: cleanText(item.title) ?? "Untitled Library of Congress item",
-      description: cleanText(item.description),
-      assetType: format.type,
-      sourcePageUrl,
-      mediaUrl: null,
-      thumbnailUrl,
-      creator: contributors,
-      sourceDate: cleanText(item.date),
-      licenseName: null,
-      licenseUrl: null,
-      rightsStatement,
-      attributionText: "Library of Congress" + (contributors ? "; " + contributors : ""),
-      rightsStatus: classifyRights(null, rightsStatement),
-      width: null,
-      height: null,
-      fileSizeBytes: null,
-      mimeType: null,
-      durationSeconds: null,
-      providerMetadata: {
-        collection: cleanText(item.partof),
-        accessRestricted: Boolean(item.access_restricted),
-        resourceCount: Array.isArray(item.resources) ? item.resources.length : null
-      }
-    } satisfies AssetCandidateDraft;
-  }).filter(Boolean) as AssetCandidateDraft[]);
+  if (successfulBatches.length === 0 && failures.length > 0) {
+    throw new Error("All Library of Congress searches failed. " + failures.join("; "));
+  }
+
+  const candidates = successfulBatches.flatMap(({ format, results }) =>
+    results.flatMap((item) => {
+      const sourcePageUrl = safeUrl(item.url) ?? safeUrl(item.id);
+      if (!sourcePageUrl) return [];
+
+      const rightsRaw = item.rights ?? item.rights_advisory ?? item.rights_statement ?? null;
+      const rightsStatement = Array.isArray(rightsRaw)
+        ? rightsRaw.map((entry) => cleanText(entry)).filter(Boolean).join("; ")
+        : cleanText(rightsRaw);
+      const thumbnailUrl = safeUrl(item.image_url);
+      const contributors = Array.isArray(item.contributors)
+        ? item.contributors.map((entry: unknown) => cleanText(entry)).filter(Boolean).join("; ")
+        : cleanText(item.contributor);
+
+      return [{
+        provider: "library_of_congress" as const,
+        providerAssetId: String(item.id ?? sourcePageUrl),
+        title: cleanText(item.title) ?? "Untitled Library of Congress item",
+        description: cleanText(item.description),
+        assetType: format.type,
+        sourcePageUrl,
+        mediaUrl: null,
+        thumbnailUrl,
+        creator: contributors,
+        sourceDate: cleanText(item.date),
+        licenseName: null,
+        licenseUrl: null,
+        rightsStatement,
+        attributionText: "Library of Congress" + (contributors ? "; " + contributors : ""),
+        rightsStatus: classifyRights(null, rightsStatement),
+        width: null,
+        height: null,
+        fileSizeBytes: null,
+        mimeType: null,
+        durationSeconds: null,
+        providerMetadata: {
+          collection: cleanText(item.partof),
+          accessRestricted: Boolean(item.access_restricted),
+          resourceCount: Array.isArray(item.resources) ? item.resources.length : null
+        }
+      } satisfies AssetCandidateDraft];
+    })
+  );
+
+  return {
+    candidates,
+    status: failures.length > 0 ? "partial" : "success",
+    error: failures.length > 0 ? failures.join("; ").slice(0, 500) : undefined,
+    diagnostics: {
+      formats: formatDiagnostics,
+      candidateCount: candidates.length
+    }
+  };
 }
 
 export async function discoverAssetCandidates(input: {
@@ -287,12 +392,26 @@ export async function discoverAssetCandidates(input: {
   const candidates: AssetCandidateDraft[] = [];
   const providers: Record<string, ProviderStatus> = {};
 
-  const tasks: Array<{ name: string; run: () => Promise<AssetCandidateDraft[]> }> = [];
+  const tasks: Array<{ name: string; run: () => Promise<ProviderSearchResult> }> = [];
 
   if (input.providers.includes("openverse") && input.mediaType !== "video") {
-    tasks.push({ name: "openverse", run: () => searchOpenverse(input.query, input.limitPerSource) });
+    tasks.push({
+      name: "openverse",
+      run: async () => {
+        const found = await searchOpenverse(input.query, input.limitPerSource);
+        return {
+          candidates: found,
+          status: "success",
+          diagnostics: { candidateCount: found.length }
+        };
+      }
+    });
   } else if (input.providers.includes("openverse")) {
-    providers.openverse = { status: "skipped", count: 0, error: "Openverse image discovery is not used for a video-only search." };
+    providers.openverse = {
+      status: "skipped",
+      count: 0,
+      error: "Openverse image discovery is not used for a video-only search."
+    };
   }
 
   if (input.providers.includes("wikimedia_commons")) {
@@ -313,11 +432,20 @@ export async function discoverAssetCandidates(input: {
   results.forEach((result, index) => {
     const name = tasks[index].name;
     if (result.status === "fulfilled") {
-      providers[name] = { status: "success", count: result.value.length };
-      candidates.push(...result.value);
+      providers[name] = {
+        status: result.value.status,
+        count: result.value.candidates.length,
+        error: result.value.error,
+        diagnostics: result.value.diagnostics
+      };
+      candidates.push(...result.value.candidates);
     } else {
       const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
-      providers[name] = { status: "failed", count: 0, error: message.slice(0, 500) };
+      providers[name] = {
+        status: "failed",
+        count: 0,
+        error: message.slice(0, 500)
+      };
     }
   });
 
