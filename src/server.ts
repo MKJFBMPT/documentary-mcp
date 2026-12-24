@@ -4,6 +4,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { discoverAssetCandidates, type AssetProvider, type AssetMediaType } from "./asset-research";
 import { AssetAcquisitionError, prepareCandidateMediaStream } from "./asset-acquisition";
+import { evaluateAcquisitionRightsGate, hasRightsMetadataChanged, type AcquisitionGateFailure } from "./asset-rights-policy.js";
 
 const SERVER_VERSION = "0.3.0";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
@@ -312,19 +313,17 @@ function createServer() {
           .bind(jobId, candidate.provider, candidate.providerAssetId)
           .first<Record<string, unknown>>();
 
-        const differsWhenProvided = (incoming: string | null, previous: unknown) =>
-          incoming !== null && incoming !== (previous ?? null);
         const mediaChanged = Boolean(existing) &&
           candidate.mediaUrl !== null &&
           candidate.mediaUrl !== (existing?.media_url ?? null);
-        const rightsChanged = Boolean(existing) && (
-          candidate.sourcePageUrl !== existing?.source_page_url ||
-          differsWhenProvided(candidate.creator, existing?.creator) ||
-          differsWhenProvided(candidate.licenseName, existing?.license_name) ||
-          differsWhenProvided(candidate.licenseUrl, existing?.license_url) ||
-          differsWhenProvided(candidate.rightsStatement, existing?.rights_statement) ||
-          differsWhenProvided(candidate.attributionText, existing?.attribution_text)
-        );
+        const rightsChanged = hasRightsMetadataChanged(existing, {
+          sourcePageUrl: candidate.sourcePageUrl,
+          creator: candidate.creator,
+          licenseName: candidate.licenseName,
+          licenseUrl: candidate.licenseUrl,
+          rightsStatement: candidate.rightsStatement,
+          attributionText: candidate.attributionText
+        });
         const id = String(existing?.id ?? crypto.randomUUID());
 
         const statements = [];
@@ -762,27 +761,19 @@ function createServer() {
         return textResult({ ok: false, status, acquisitionId: attemptId, candidateId, failureCode: code, message });
       };
 
-      if (candidate.review_status !== "approved") {
-        return recordAttempt("blocked", "visual_review_not_approved", "Candidate must be visually approved before acquisition.");
-      }
-      if (
-        candidate.rights_status !== "verified" || !activeReview ||
-        activeReview.outcome !== "verified" || activeReview.user_confirmed !== 1
-      ) {
-        return recordAttempt("blocked", "rights_not_verified", "A current, explicitly user-confirmed verified rights review is required.");
-      }
-      if (activeReview.intended_use !== intendedUse || activeReview.intended_use === "research_only") {
-        return recordAttempt("blocked", "intended_use_mismatch", "The active rights review does not authorize this intended use.");
-      }
-      const snapshotMatches =
-        activeReview.source_page_url_snapshot === candidate.source_page_url &&
-        (activeReview.license_name_snapshot ?? null) === (candidate.license_name ?? null) &&
-        (activeReview.license_url_snapshot ?? null) === (candidate.license_url ?? null) &&
-        (activeReview.rights_statement_snapshot ?? null) === (candidate.rights_statement ?? null) &&
-        (activeReview.creator_snapshot ?? null) === (candidate.creator ?? null) &&
-        (activeReview.attribution_snapshot ?? null) === (candidate.attribution_text ?? null);
-      if (!snapshotMatches) {
-        return recordAttempt("blocked", "rights_review_stale", "Candidate rights metadata changed after the recorded review; review it again.");
+      const rightsGateFailure = evaluateAcquisitionRightsGate(
+        candidate,
+        activeReview,
+        intendedUse
+      );
+      if (rightsGateFailure) {
+        const gateMessages: Record<AcquisitionGateFailure, string> = {
+          visual_review_not_approved: "Candidate must be visually approved before acquisition.",
+          rights_not_verified: "A current, explicitly user-confirmed verified rights review is required.",
+          intended_use_mismatch: "The active rights review does not authorize this intended use.",
+          rights_review_stale: "Candidate rights metadata changed after the recorded review; review it again."
+        };
+        return recordAttempt("blocked", rightsGateFailure, gateMessages[rightsGateFailure]);
       }
       if (!mediaUrl) {
         return recordAttempt("blocked", "media_url_missing", "Candidate does not have a direct media URL.");

@@ -1,11 +1,11 @@
 # Documentary MCP
 
-**Current production Worker:** v0.2.5  
-**v0.3 release candidate:** implementation and CI validation complete; D1 migrations 0005/0006 applied; Worker deployment follows PR merge.
+**Current production Worker:** v0.3.0 (deployed)  
+**Current release status:** v0.3.0 is deployed; migrations 0005/0006 are applied to production D1.
 
 A remote, cloud-hosted MCP server for documentary production. Claude Web is the controller; this service stores job state and media in Cloudflare.
 
-## Current production scope: v0.2.5
+## Current production scope: v0.3.0
 
 - Remote MCP endpoint at `/mcp` using Cloudflare Agents SDK `createMcpHandler`.
 - Bearer API-key authentication for Claude Web.
@@ -18,7 +18,7 @@ A remote, cloud-hosted MCP server for documentary production. Claude Web is the 
 - Visual candidate review state and explicit, user-confirmed rights-review state.
 - Bounded visual previews returned as MCP image content.
 
-The v0.3.0 branch adds append-only rights evidence, research-run history, one-at-a-time controlled acquisition into the existing private R2 bucket, MIME/signature/size validation, provider host allowlists, idempotency, and acquisition verification. It does not render video. Production Worker deployment is pending PR merge; the production schema migrations are already applied.
+v0.3.0 adds append-only item-level rights evidence, research-run history, one-at-a-time controlled acquisition into the existing private R2 bucket, MIME/signature/size validation, provider host allowlists, idempotency, and acquisition verification. It does not render or edit video.
 
 ## MCP tools
 
@@ -40,6 +40,16 @@ The v0.3.0 branch adds append-only rights evidence, research-run history, one-at
 | `download_asset_candidate` | Download one approved, rights-verified candidate into private R2 |
 | `list_asset_acquisitions` | List successful, blocked, and failed acquisition attempts |
 | `verify_asset_storage` | Verify one acquisition against R2 using `head()` |
+
+## Automated security-policy tests
+
+Run the rights-policy regression tests with:
+
+```bash
+npm test
+```
+
+The tests exercise the same pure policy functions called by the Worker. They cover visual approval, missing/unknown/restricted rights, explicit user confirmation, intended-use mismatch, superseded reviews, stale evidence snapshots, and rights-metadata invalidation. These tests do not download media or write to D1/R2. Provider HTTP behavior, R2 streaming, and deployed end-to-end behavior still require separate integration checks.
 
 ## Asset source and rights policy
 
