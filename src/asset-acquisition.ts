@@ -2,13 +2,14 @@ export type AcquisitionProvider = "openverse" | "wikimedia_commons" | "library_o
 import { matchesMediaSignature, validateAllowedMediaUrl } from "./asset-acquisition-policy.js";
 
 export class AssetAcquisitionError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-    readonly blocked = false
-  ) {
+  readonly code: string;
+  readonly blocked: boolean;
+
+  constructor(message: string, code: string, blocked = false) {
     super(message);
     this.name = "AssetAcquisitionError";
+    this.code = code;
+    this.blocked = blocked;
   }
 }
 
