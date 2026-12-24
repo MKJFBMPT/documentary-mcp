@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { selectLocImageVariants } from "../src/loc-image-policy.js";
+import { collectLocImageVariants, selectLocImageVariants } from "../src/loc-image-policy.js";
 
 test("selects the largest LOC image even when the API array order is inconsistent", () => {
   const result = selectLocImageVariants([
@@ -37,4 +37,31 @@ test("rejects non-LOC and non-HTTPS URLs", () => {
     "https://example.com/a.jpg"
   ]);
   assert.deepEqual(result, { thumbnailUrl: null, mediaUrl: null, width: null, height: null });
+});
+
+test("treats small 314x420 preview images as thumbnails, not full-size media", () => {
+  const result = selectLocImageVariants([
+    { url: "https://tile.loc.gov/service/pnp/small.jpg", width: 314, height: 420 }
+  ]);
+  assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/small.jpg");
+  assert.equal(result.mediaUrl, null);
+  assert.equal(result.width, 314);
+  assert.equal(result.height, 420);
+});
+
+test("extracts full-resolution image files from item resource metadata", () => {
+  const variants = collectLocImageVariants({
+    image_url: ["//cdn.loc.gov/service/pnp/a_150px.jpg"],
+    resources: [{
+      files: [[
+        { mimetype: "image/jpeg", url: "https://tile.loc.gov/storage-services/service/pnp/a_original.jpg", width: 6000, height: 3257 },
+        { mimetype: "video/mp4", url: "https://tile.loc.gov/storage-services/service/pnp/a.mp4", width: 1920, height: 1080 }
+      ]]
+    }]
+  });
+  assert.equal(variants.length, 2);
+  const selected = selectLocImageVariants(variants);
+  assert.match(selected.mediaUrl, /a_original\.jpg/);
+  assert.equal(selected.width, 6000);
+  assert.equal(selected.height, 3257);
 });

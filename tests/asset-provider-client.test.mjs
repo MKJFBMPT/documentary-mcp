@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   DOCUMENTARY_MCP_USER_AGENT,
   providerHeaders,
-  createOpenverseTokenProvider
+  createOpenverseTokenProvider,
+  parseRetryAfterMs,
+  createProviderCooldownGuard
 } from "../src/asset-provider-client.js";
 
 test("Wikimedia requests use a descriptive project User-Agent with contact URL", () => {
@@ -56,14 +58,57 @@ test("Openverse token provider requests and caches OAuth token", async () => {
   assert.equal(calls, 2);
 });
 
-test("Openverse token provider surfaces upstream retry-after on failure", async () => {
+test("Openverse token provider surfaces upstream retry-after and invokes cooldown persistence", async () => {
+  let persistedHeader = null;
   const getToken = createOpenverseTokenProvider({
     clientId: "client-id",
     clientSecret: "client-secret",
+    onRateLimit: async (value) => { persistedHeader = value; },
     fetchImpl: async () => new Response("busy", {
       status: 429,
       headers: { "Retry-After": "90" }
     })
   });
   await assert.rejects(getToken, /HTTP 429 \(Retry-After: 90 seconds\)/);
+  assert.equal(persistedHeader, "90");
+});
+
+test("Retry-After parses both delay-seconds and HTTP-date forms", () => {
+  const now = Date.parse("2026-12-25T00:00:00.000Z");
+  assert.equal(parseRetryAfterMs("120", now), 120000);
+  assert.equal(parseRetryAfterMs("Fri, 25 Dec 2026 00:02:00 GMT", now), 120000);
+  assert.equal(parseRetryAfterMs("invalid", now), null);
+});
+
+test("provider cooldown blocks before an upstream request until the deadline", async () => {
+  let clock = 1000;
+  let cooldownUntil = 0;
+  const guard = createProviderCooldownGuard({
+    provider: "Openverse",
+    readCooldownUntil: async () => cooldownUntil,
+    writeCooldownUntil: async (until) => { cooldownUntil = until; },
+    now: () => clock
+  });
+
+  await guard.recordRetryAfter("120");
+  await assert.rejects(guard.assertAvailable(), (error) => {
+    assert.equal(error.name, "ProviderCooldownError");
+    assert.equal(error.retryAt, 121000);
+    return true;
+  });
+  clock = 121000;
+  await guard.assertAvailable();
+});
+
+test("provider cooldown uses a safe fallback when upstream omits Retry-After", async () => {
+  let clock = 5000;
+  let cooldownUntil = 0;
+  const guard = createProviderCooldownGuard({
+    provider: "Openverse",
+    readCooldownUntil: async () => cooldownUntil,
+    writeCooldownUntil: async (until) => { cooldownUntil = until; },
+    now: () => clock
+  });
+  await guard.recordRetryAfter(null, 75);
+  assert.equal(cooldownUntil, 80000);
 });
