@@ -340,9 +340,11 @@ function createServer() {
       const providerValues = Object.values(discovery.providers);
       const attempted = providerValues.filter((item) => item.status !== "skipped");
       const successes = attempted.filter((item) => item.status === "success").length;
+      const partials = attempted.filter((item) => item.status === "partial").length;
       const failures = attempted.filter((item) => item.status === "failed").length;
-      const runStatus = failures === 0 ? "completed" :
-        successes > 0 ? "partial" : "failed";
+      const usableProviders = successes + partials;
+      const runStatus = failures === 0 && partials === 0 ? "completed" :
+        usableProviders > 0 ? "partial" : "failed";
 
       await env.DB.batch([
         env.DB.prepare(
