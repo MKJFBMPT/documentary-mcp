@@ -41,10 +41,10 @@ export function collectLocImageVariants(record) {
     });
   };
 
-  const addMany = (value, dimensions = {}) => {
+  const addMany = (value, dimensions = {}, depth = 0) => {
     for (const entry of (Array.isArray(value) ? value : [value])) {
       if (typeof entry === "string") add(entry, dimensions);
-      else if (entry && typeof entry === "object") visit(entry);
+      else if (entry && typeof entry === "object") visit(entry, depth + 1);
     }
   };
 
@@ -61,11 +61,11 @@ export function collectLocImageVariants(record) {
     const mime = String(node.mimetype ?? node.mimeType ?? node.mime ?? "").toLowerCase();
     const imageLike = !mime || mime.startsWith("image/");
 
-    if (node.image_url) addMany(node.image_url, { width, height });
-    if (node.poster) addMany(node.poster, { width, height });
-    if (node.thumbnail_url) addMany(node.thumbnail_url, { width, height });
-    if (node.image) addMany(node.image, { width, height });
-    if (node.background) addMany(node.background, { width, height });
+    if (node.image_url) addMany(node.image_url, { width, height }, depth);
+    if (node.poster) addMany(node.poster, { width, height }, depth);
+    if (node.thumbnail_url) addMany(node.thumbnail_url, { width, height }, depth);
+    if (node.image) addMany(node.image, { width, height }, depth);
+    if (node.background) addMany(node.background, { width, height }, depth);
 
     if (imageLike) {
       add(node.url, { width, height });
