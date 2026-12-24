@@ -155,6 +155,7 @@ export async function prepareCandidateMediaStream(input: {
   }
 
   if (!response || !response.ok) {
+    await response?.body?.cancel().catch(() => undefined);
     const status = response?.status ?? 0;
     throw new AssetAcquisitionError(
       "Media source returned HTTP " + status + ".",
@@ -169,9 +170,11 @@ export async function prepareCandidateMediaStream(input: {
     .toLowerCase();
 
   if (!allowedMimeTypes.has(responseMime)) {
+    await response.body.cancel();
     throw new AssetAcquisitionError("Upstream Content-Type is missing or not on the media allowlist.", "unsupported_response_mime", true);
   }
   if (declaredMime && declaredMime !== responseMime) {
+    await response.body?.cancel();
     throw new AssetAcquisitionError("Upstream Content-Type does not match candidate metadata.", "mime_mismatch", true);
   }
 
@@ -179,6 +182,7 @@ export async function prepareCandidateMediaStream(input: {
   if (contentLengthHeader && /^\d+$/.test(contentLengthHeader)) {
     const declaredLength = Number(contentLengthHeader);
     if (Number.isSafeInteger(declaredLength) && declaredLength > input.maxBytes) {
+      await response.body?.cancel();
       throw new AssetAcquisitionError("Media source exceeds the configured byte limit.", "file_too_large", true);
     }
   }
