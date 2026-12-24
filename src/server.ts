@@ -275,7 +275,7 @@ function createServer() {
         limitPerSource: z.number().int().min(1).max(5).optional()
       }
     },
-    async ({ jobId, query, mediaType, providers }) => {
+    async ({ jobId, query, mediaType, providers, limitPerSource }) => {
       const job = await env.DB.prepare("SELECT id FROM jobs WHERE id = ?")
         .bind(jobId)
         .first<{ id: string }>();
@@ -287,7 +287,7 @@ function createServer() {
         "library_of_congress"
       ]) as AssetProvider[];
       const selectedMediaType = (mediaType ?? "both") as AssetMediaType;
-      const limitPerSource = 5;
+      const resultLimitPerSource = limitPerSource ?? 5;
       const researchRunId = crypto.randomUUID();
       await env.DB.prepare(
         "INSERT INTO asset_research_runs (id, job_id, query, media_type, providers_json, status) VALUES (?, ?, ?, ?, ?, 'running')"
@@ -299,7 +299,7 @@ function createServer() {
         query: query.trim(),
         mediaType: selectedMediaType,
         providers: selectedProviders,
-        limitPerSource
+        limitPerSource: resultLimitPerSource
       });
 
       const rows = discovery.candidates.map((candidate) => ({
