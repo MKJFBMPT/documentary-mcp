@@ -111,5 +111,7 @@ test("propagates a source stream failure after validating the initial signature"
 
   const prepared = await prepareCandidateMediaStream(input());
   const reader = prepared.stream.getReader();
+  const firstChunk = await reader.read();
+  assert.deepEqual(firstChunk.value, validJpeg);
   await assert.rejects(reader.read(), /simulated upstream stream failure/);
 });
