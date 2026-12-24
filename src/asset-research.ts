@@ -94,13 +94,6 @@ function safeLocUrl(value: unknown): string | null {
   return safeUrl(candidate);
 }
 
-function locImageUrls(value: unknown): string[] {
-  const values = Array.isArray(value) ? value : [value];
-  return values
-    .map((entry) => safeLocUrl(entry))
-    .filter((entry): entry is string => Boolean(entry));
-}
-
 function locImageDimensions(value: string | null): { width: number | null; height: number | null } {
   if (!value) return { width: null, height: null };
   const width = /(?:[?#&])w=(\d+)/i.exec(value);
@@ -460,10 +453,10 @@ async function searchLibraryOfCongress(
     if (result.status === "fulfilled") {
       successfulBatches.push(result.value);
       const imageUrlCounts = result.value.results.reduce((counts, item) => {
-        if (locImageUrls(item.image_url).length > 0) counts.withImageUrl += 1;
-        else counts.withoutImageUrl += 1;
+        if (collectLocImageVariants(item).length > 0) counts.withUsableImageVariant += 1;
+        else counts.withoutUsableImageVariant += 1;
         return counts;
-      }, { withImageUrl: 0, withoutImageUrl: 0 });
+      }, { withUsableImageVariant: 0, withoutUsableImageVariant: 0 });
       formatDiagnostics[format.slug] = {
         status: "success",
         rawResultCount: result.value.results.length,
@@ -522,7 +515,9 @@ async function searchLibraryOfCongress(
         try {
           const detailUrl = new URL(sourcePageUrl);
           detailUrl.searchParams.set("fo", "json");
-          detailUrl.searchParams.set("at", "image_url,resources,item");
+          // The item endpoint exposes item/resources; a /resource/ endpoint
+          // exposes page/resource/resources. Request both shapes explicitly.
+          detailUrl.searchParams.set("at", "page,resource,resources,item");
           const details = await fetchJson(detailUrl, "Library of Congress item detail", 12000);
           const detailVariants = collectLocImageVariants(details);
           allImageVariants = [...summaryVariants, ...detailVariants];
@@ -597,7 +592,15 @@ async function searchLibraryOfCongress(
       candidatesWithMediaUrl: candidates.filter((candidate) => Boolean(candidate.mediaUrl)).length,
       itemDetailLookups,
       itemDetailLookupFailures,
-      candidatesWithoutFullResolutionMedia: candidates.filter((candidate) => !candidate.mediaUrl).length
+      candidatesWithoutFullResolutionMedia: candidates.filter((candidate) =>
+        candidate.assetType === "image" && !candidate.mediaUrl
+      ).length,
+      videoCandidatesWithPoster: candidates.filter((candidate) =>
+        candidate.assetType === "video" && Boolean(candidate.thumbnailUrl)
+      ).length,
+      videoCandidatesWithoutPoster: candidates.filter((candidate) =>
+        candidate.assetType === "video" && !candidate.thumbnailUrl
+      ).length
     }
   };
 }

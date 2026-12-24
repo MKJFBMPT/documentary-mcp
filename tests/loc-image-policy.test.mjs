@@ -39,6 +39,26 @@ test("rejects non-LOC and non-HTTPS URLs", () => {
   assert.deepEqual(result, { thumbnailUrl: null, mediaUrl: null, width: null, height: null });
 });
 
+test("rejects loc.gov resource pages as media URLs and requests detail lookup for them", () => {
+  const variants = collectLocImageVariants({
+    image_url: ["https://www.loc.gov/resource/ppmsca.09078/"]
+  });
+  assert.deepEqual(variants, []);
+  assert.deepEqual(selectLocImageVariants(variants), {
+    thumbnailUrl: null, mediaUrl: null, width: null, height: null
+  });
+});
+
+test("does not promote image URLs with unknown dimensions to full-resolution media", () => {
+  const result = selectLocImageVariants([
+    "https://tile.loc.gov/storage-services/service/pnp/ppmsca/09000/09078.jpg"
+  ]);
+  assert.equal(result.thumbnailUrl, "https://tile.loc.gov/storage-services/service/pnp/ppmsca/09000/09078.jpg");
+  assert.equal(result.mediaUrl, null);
+  assert.equal(result.width, null);
+  assert.equal(result.height, null);
+});
+
 test("treats small 314x420 preview images as thumbnails, not full-size media", () => {
   const result = selectLocImageVariants([
     { url: "https://tile.loc.gov/service/pnp/small.jpg", width: 314, height: 420 }
@@ -49,19 +69,28 @@ test("treats small 314x420 preview images as thumbnails, not full-size media", (
   assert.equal(result.height, 420);
 });
 
-test("extracts full-resolution image files from item resource metadata", () => {
+test("extracts full-resolution image files from LOC resource endpoint page/resources/files", () => {
   const variants = collectLocImageVariants({
-    image_url: ["//cdn.loc.gov/service/pnp/a_150px.jpg"],
+    page: [{ image: "https://www.loc.gov/resource/ppmsca.09078/" }],
+    resource: { id: "https://www.loc.gov/resource/ppmsca.09078/" },
     resources: [{
       files: [[
-        { mimetype: "image/jpeg", url: "https://tile.loc.gov/storage-services/service/pnp/a_original.jpg", width: 6000, height: 3257 },
+        { mimetype: "image/tiff", url: "https://tile.loc.gov/storage-services/service/pnp/a_original.tif", width: 6000, height: 3257 },
         { mimetype: "video/mp4", url: "https://tile.loc.gov/storage-services/service/pnp/a.mp4", width: 1920, height: 1080 }
       ]]
     }]
   });
-  assert.equal(variants.length, 2);
+  assert.equal(variants.length, 1);
   const selected = selectLocImageVariants(variants);
-  assert.match(selected.mediaUrl, /a_original\.jpg/);
+  assert.match(selected.mediaUrl, /a_original\.tif/);
   assert.equal(selected.width, 6000);
   assert.equal(selected.height, 3257);
+});
+
+test("normalizes protocol-relative LOC CDN image URLs to HTTPS", () => {
+  const variants = collectLocImageVariants({
+    image_url: ["//cdn.loc.gov/service/pnp/a_150px.jpg#h=150&w=100"]
+  });
+  assert.equal(variants.length, 1);
+  assert.equal(variants[0].url, "https://cdn.loc.gov/service/pnp/a_150px.jpg#h=150&w=100");
 });
