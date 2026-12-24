@@ -10,7 +10,8 @@ export default defineConfig({
     compatibilityFlags: ["nodejs_compat"],
     observability: {
       enabled: true,
-      headSamplingRate: 1
+      logs: { enabled: true, headSamplingRate: 1 },
+      traces: { enabled: true, headSamplingRate: 0.01 }
     },
     env: {
       DB: bindings.d1({
