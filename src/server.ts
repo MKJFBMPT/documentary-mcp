@@ -497,8 +497,8 @@ function createServer() {
             throw new Error("Thumbnail fetch failed or returned an unsupported image type.");
           }
           const bytes = new Uint8Array(await response.arrayBuffer());
-          if (bytes.byteLength === 0 || bytes.byteLength > 350000) {
-            throw new Error("Thumbnail exceeded the 350 KB preview limit.");
+          if (bytes.byteLength === 0 || bytes.byteLength > 180000) {
+            throw new Error("Thumbnail exceeded the 180 KB preview limit.");
           }
           let binary = "";
           for (let offset = 0; offset < bytes.length; offset += 0x8000) {
