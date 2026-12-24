@@ -2,8 +2,9 @@ import { env } from "cloudflare:workers";
 import { McpServer } from "@modelcontextprotocol/server";
 import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
+import { discoverAssetCandidates, type AssetProvider, type AssetMediaType } from "./asset-research";
 
-const SERVER_VERSION = "0.1.1";
+const SERVER_VERSION = "0.2.0";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const UPLOAD_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -257,6 +258,337 @@ function createServer() {
           rightsStatus: asset.rights_status,
           createdAt: asset.created_at
         }))
+      });
+    }
+  );
+
+  server.registerTool(
+    "search_documentary_assets",
+    {
+      description:
+        "Search Openverse, Wikimedia Commons and the Library of Congress for image/video candidates. Stores source and rights metadata in D1. Search only: no media is downloaded and no rights are automatically verified.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        query: z.string().min(2).max(240),
+        mediaType: z.enum(["image", "video", "both"]).optional(),
+        providers: z.array(z.enum(["openverse", "wikimedia_commons", "library_of_congress"])).max(3).optional(),
+        limitPerSource: z.number().int().min(1).max(5).optional()
+      }
+    },
+    async ({ jobId, query, mediaType, providers }) => {
+      const job = await env.DB.prepare("SELECT id FROM jobs WHERE id = ?")
+        .bind(jobId)
+        .first<{ id: string }>();
+      if (!job) return textResult({ ok: false, error: "Job not found", jobId });
+
+      const selectedProviders = (providers ?? [
+        "openverse",
+        "wikimedia_commons",
+        "library_of_congress"
+      ]) as AssetProvider[];
+      const selectedMediaType = (mediaType ?? "both") as AssetMediaType;
+      const limitPerSource = 5;
+      const researchRunId = crypto.randomUUID();
+      await env.DB.prepare(
+        "INSERT INTO asset_research_runs (id, job_id, query, media_type, providers_json, status) VALUES (?, ?, ?, ?, ?, 'running')"
+      )
+        .bind(researchRunId, jobId, query.trim(), selectedMediaType, JSON.stringify(selectedProviders))
+        .run();
+
+      const discovery = await discoverAssetCandidates({
+        query: query.trim(),
+        mediaType: selectedMediaType,
+        providers: selectedProviders,
+        limitPerSource
+      });
+
+      const rows = discovery.candidates.map((candidate) => ({
+        id: crypto.randomUUID(),
+        candidate
+      }));
+      if (rows.length) {
+        await env.DB.batch(rows.map(({ id, candidate }) => env.DB.prepare(
+          "INSERT OR IGNORE INTO asset_candidates (id, job_id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, width, height, file_size_bytes, mime_type, duration_seconds, provider_metadata_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        ).bind(
+          id,
+          jobId,
+          researchRunId,
+          candidate.provider,
+          candidate.providerAssetId,
+          candidate.title,
+          candidate.description,
+          candidate.assetType,
+          candidate.sourcePageUrl,
+          candidate.mediaUrl,
+          candidate.thumbnailUrl,
+          candidate.creator,
+          candidate.sourceDate,
+          candidate.licenseName,
+          candidate.licenseUrl,
+          candidate.rightsStatement,
+          candidate.attributionText,
+          candidate.rightsStatus,
+          candidate.width,
+          candidate.height,
+          candidate.fileSizeBytes,
+          candidate.mimeType,
+          candidate.durationSeconds,
+          JSON.stringify(candidate.providerMetadata)
+        )));
+      }
+
+      const providerValues = Object.values(discovery.providers);
+      const attempted = providerValues.filter((item) => item.status !== "skipped");
+      const successes = attempted.filter((item) => item.status === "success").length;
+      const failures = attempted.filter((item) => item.status === "failed").length;
+      const runStatus = failures === 0 ? "completed" :
+        successes > 0 ? "partial" : "failed";
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE asset_research_runs SET provider_status_json = ?, status = ?, result_count = ?, error = ?, updated_at = ? WHERE id = ?"
+        ).bind(
+          JSON.stringify(discovery.providers),
+          runStatus,
+          rows.length,
+          failures ? "One or more source providers failed; inspect provider status." : null,
+          new Date().toISOString(),
+          researchRunId
+        ),
+        env.DB.prepare(
+          "INSERT INTO job_events (job_id, event_type, payload_json) VALUES (?, 'asset_research_completed', ?)"
+        ).bind(jobId, JSON.stringify({
+          researchRunId,
+          query: query.trim(),
+          resultCount: rows.length,
+          status: runStatus,
+          providers: discovery.providers
+        }))
+      ]);
+
+      return textResult({
+        ok: runStatus !== "failed",
+        researchRunId,
+        jobId,
+        query: query.trim(),
+        status: runStatus,
+        resultCount: rows.length,
+        providers: discovery.providers,
+        candidates: rows.map(({ id, candidate }) => ({
+          candidateId: id,
+          provider: candidate.provider,
+          title: candidate.title,
+          assetType: candidate.assetType,
+          creator: candidate.creator,
+          sourcePageUrl: candidate.sourcePageUrl,
+          thumbnailUrl: candidate.thumbnailUrl,
+          licenseName: candidate.licenseName,
+          licenseUrl: candidate.licenseUrl,
+          rightsStatement: candidate.rightsStatement,
+          rightsStatus: candidate.rightsStatus,
+          reviewStatus: "pending",
+          width: candidate.width,
+          height: candidate.height,
+          mimeType: candidate.mimeType
+        }))
+      });
+    }
+  );
+
+  server.registerTool(
+    "list_asset_candidates",
+    {
+      description: "List stored asset research candidates for one job, including source URLs, license metadata, rights status and visual review status.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        reviewStatus: z.enum(["pending", "approved", "rejected"]).optional(),
+        rightsStatus: z.enum(["pending", "verified", "restricted", "unknown"]).optional(),
+        limit: z.number().int().min(1).max(50).optional()
+      }
+    },
+    async ({ jobId, reviewStatus, rightsStatus, limit }) => {
+      const conditions = ["job_id = ?"];
+      const parameters: Array<string | number> = [jobId];
+      if (reviewStatus) {
+        conditions.push("review_status = ?");
+        parameters.push(reviewStatus);
+      }
+      if (rightsStatus) {
+        conditions.push("rights_status = ?");
+        parameters.push(rightsStatus);
+      }
+      parameters.push(limit ?? 25);
+
+      const result = await env.DB.prepare(
+        "SELECT id, research_run_id, provider, provider_asset_id, title, description, asset_type, source_page_url, media_url, thumbnail_url, creator, source_date, license_name, license_url, rights_statement, attribution_text, rights_status, rights_review_note, review_status, review_note, width, height, file_size_bytes, mime_type, duration_seconds, downloaded_object_key, created_at FROM asset_candidates WHERE " +
+        conditions.join(" AND ") + " ORDER BY created_at DESC LIMIT ?"
+      )
+        .bind(...parameters)
+        .all();
+
+      return textResult({
+        count: result.results.length,
+        candidates: result.results
+      });
+    }
+  );
+
+  server.registerTool(
+    "preview_asset_batch",
+    {
+      description:
+        "Return up to 10 candidate thumbnails as image content blocks so Claude can visually assess relevance. This is a preview only; it does not approve, download or alter candidates.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateIds: z.array(z.string().uuid()).min(1).max(10)
+      }
+    },
+    async ({ jobId, candidateIds }) => {
+      const placeholders = candidateIds.map(() => "?").join(",");
+      const result = await env.DB.prepare(
+        "SELECT id, provider, title, source_page_url, thumbnail_url, license_name, rights_status, review_status FROM asset_candidates WHERE job_id = ? AND id IN (" +
+        placeholders + ")"
+      )
+        .bind(jobId, ...candidateIds)
+        .all<{
+          id: string;
+          provider: string;
+          title: string;
+          source_page_url: string;
+          thumbnail_url: string | null;
+          license_name: string | null;
+          rights_status: string;
+          review_status: string;
+        }>();
+
+      const content: Array<Record<string, unknown>> = [];
+      for (const candidate of result.results) {
+        content.push({
+          type: "text",
+          text: JSON.stringify({
+            candidateId: candidate.id,
+            provider: candidate.provider,
+            title: candidate.title,
+            sourcePageUrl: candidate.source_page_url,
+            licenseName: candidate.license_name,
+            rightsStatus: candidate.rights_status,
+            reviewStatus: candidate.review_status
+          })
+        });
+        if (!candidate.thumbnail_url) {
+          content.push({ type: "text", text: "No thumbnail URL is available for this candidate." });
+          continue;
+        }
+        try {
+          const previewUrl = new URL(candidate.thumbnail_url);
+          if (previewUrl.protocol !== "https:" ||
+              previewUrl.hostname === "localhost" ||
+              previewUrl.hostname.endsWith(".local") ||
+              previewUrl.hostname.endsWith(".internal")) {
+            throw new Error("Thumbnail URL is not an allowed public HTTPS URL.");
+          }
+          const response = await fetch(previewUrl, {
+            headers: { Accept: "image/jpeg,image/png,image/webp,image/gif" },
+            signal: AbortSignal.timeout(8000)
+          });
+          const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+          const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+          if (!response.ok || !allowedTypes.includes(contentType)) {
+            throw new Error("Thumbnail fetch failed or returned an unsupported image type.");
+          }
+          const bytes = new Uint8Array(await response.arrayBuffer());
+          if (bytes.byteLength === 0 || bytes.byteLength > 350000) {
+            throw new Error("Thumbnail exceeded the 350 KB preview limit.");
+          }
+          let binary = "";
+          for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+          }
+          content.push({
+            type: "image",
+            data: btoa(binary),
+            mimeType: contentType
+          });
+        } catch (error) {
+          content.push({
+            type: "text",
+            text: "Preview unavailable: " + (error instanceof Error ? error.message : String(error))
+          });
+        }
+      }
+
+      return { content };
+    }
+  );
+
+  server.registerTool(
+    "review_asset_candidates",
+    {
+      description:
+        "Record Claude's visual relevance decision for candidates. Approving a candidate is not legal rights clearance and does not download it.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        decisions: z.array(z.object({
+          candidateId: z.string().uuid(),
+          decision: z.enum(["approved", "rejected"]),
+          reason: z.string().max(1000).optional()
+        })).min(1).max(20)
+      }
+    },
+    async ({ jobId, decisions }) => {
+      const updates = await env.DB.batch(decisions.map((decision) => env.DB.prepare(
+        "UPDATE asset_candidates SET review_status = ?, review_note = ?, updated_at = ? WHERE id = ? AND job_id = ?"
+      ).bind(
+        decision.decision,
+        decision.reason ?? null,
+        new Date().toISOString(),
+        decision.candidateId,
+        jobId
+      )));
+      const updated = updates.reduce((total, item) => total + (item.meta?.changes ?? 0), 0);
+      await appendJobEvent(jobId, "asset_candidates_reviewed", {
+        requested: decisions.length,
+        updated
+      });
+      return textResult({
+        ok: updated === decisions.length,
+        requested: decisions.length,
+        updated,
+        message: "Visual review decisions saved. Rights status is unchanged."
+      });
+    }
+  );
+
+  server.registerTool(
+    "set_asset_rights_status",
+    {
+      description:
+        "Record a human-confirmed item-level rights decision. Only set status=verified after the user explicitly confirms the source item's actual license/rights evidence and intended use; an AI must never infer legal clearance.",
+      inputSchema: {
+        candidateId: z.string().uuid(),
+        status: z.enum(["verified", "restricted", "unknown"]),
+        note: z.string().min(10).max(1500),
+        userConfirmed: z.literal(true)
+      }
+    },
+    async ({ candidateId, status, note, userConfirmed }) => {
+      if (userConfirmed !== true) {
+        return textResult({ ok: false, error: "Explicit user confirmation is required." });
+      }
+      const result = await env.DB.prepare(
+        "UPDATE asset_candidates SET rights_status = ?, rights_review_note = ?, updated_at = ? WHERE id = ?"
+      )
+        .bind(status, note, new Date().toISOString(), candidateId)
+        .run();
+      const updated = result.meta?.changes ?? 0;
+      return textResult({
+        ok: updated === 1,
+        candidateId,
+        status: updated === 1 ? status : null,
+        updated,
+        message: updated === 1
+          ? "Human-confirmed rights review status saved."
+          : "Candidate not found."
       });
     }
   );
