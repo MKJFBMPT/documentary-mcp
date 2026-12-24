@@ -1,4 +1,5 @@
 export type AcquisitionProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
+import { matchesMediaSignature, validateAllowedMediaUrl } from "./asset-acquisition-policy.js";
 
 export class AssetAcquisitionError extends Error {
   constructor(
@@ -23,76 +24,12 @@ const VIDEO_MIME_TYPES = new Set([
   "video/webm"
 ]);
 
-function isIpLiteral(hostname: string): boolean {
-  const value = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return value.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value);
-}
-
 function normalizeAllowedUrl(provider: AcquisitionProvider, rawUrl: string): URL {
-  let url: URL;
-  try {
-    url = new URL(rawUrl);
-  } catch {
-    throw new AssetAcquisitionError("Stored media URL is malformed.", "invalid_media_url", true);
+  const validation = validateAllowedMediaUrl(provider, rawUrl);
+  if (!validation.ok) {
+    throw new AssetAcquisitionError(validation.message, validation.code, true);
   }
-
-  const hostname = url.hostname.toLowerCase();
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    (url.port && url.port !== "443") ||
-    isIpLiteral(hostname) ||
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".local") ||
-    hostname.endsWith(".internal")
-  ) {
-    throw new AssetAcquisitionError("Media URL does not meet the HTTPS/public-host policy.", "unsafe_media_url", true);
-  }
-
-  // Allow only the stable media hosts used by the first v0.3 acquisition adapters.
-  // Openverse exposes third-party media URLs across many hosts; it stays blocked
-  // until a separately reviewed provider-host policy is implemented.
-  const allowed =
-    (provider === "library_of_congress" && hostname === "tile.loc.gov") ||
-    (provider === "wikimedia_commons" && hostname === "upload.wikimedia.org");
-
-  if (!allowed) {
-    throw new AssetAcquisitionError(
-      "This provider media host is not enabled for controlled acquisition.",
-      "provider_host_not_allowlisted",
-      true
-    );
-  }
-
-  url.hash = "";
-  return url;
-}
-
-function startsWithBytes(bytes: Uint8Array, expected: number[]): boolean {
-  return expected.every((value, index) => bytes[index] === value);
-}
-
-function signatureMatches(mimeType: string, prefix: Uint8Array): boolean {
-  switch (mimeType) {
-    case "image/jpeg":
-      return startsWithBytes(prefix, [0xff, 0xd8, 0xff]);
-    case "image/png":
-      return startsWithBytes(prefix, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    case "image/gif":
-      return startsWithBytes(prefix, [0x47, 0x49, 0x46, 0x38]) &&
-        (prefix[4] === 0x37 || prefix[4] === 0x39) && prefix[5] === 0x61;
-    case "image/webp":
-      return startsWithBytes(prefix, [0x52, 0x49, 0x46, 0x46]) &&
-        startsWithBytes(prefix.subarray(8), [0x57, 0x45, 0x42, 0x50]);
-    case "video/mp4":
-      return startsWithBytes(prefix.subarray(4), [0x66, 0x74, 0x79, 0x70]);
-    case "video/webm":
-      return startsWithBytes(prefix, [0x1a, 0x45, 0xdf, 0xa3]);
-    default:
-      return false;
-  }
+  return new URL(validation.url);
 }
 
 export interface PreparedAssetStream {
@@ -221,7 +158,7 @@ export async function prepareCandidateMediaStream(input: {
     throw new AssetAcquisitionError("Media file is empty or too small to validate.", "invalid_media_signature", true);
   }
 
-  if (!signatureMatches(responseMime, prefix)) {
+  if (!matchesMediaSignature(responseMime, prefix)) {
     await reader.cancel();
     throw new AssetAcquisitionError("Media file signature does not match its Content-Type.", "invalid_media_signature", true);
   }
