@@ -1,8 +1,11 @@
 # Documentary MCP
 
+**Current deployed release:** v0.2.5  
+**Next design:** [v0.3 Asset Acquisition Architecture & Rights Safeguards](docs/V0.3_ASSET_ACQUISITION_ARCHITECTURE.md) (architecture only; download implementation is not enabled).
+
 A remote, cloud-hosted MCP server for documentary production. Claude Web is the controller; this service stores job state and media in Cloudflare.
 
-## Current scope: v0.2.2
+## Current scope: v0.2.5
 
 - Remote MCP endpoint at `/mcp` using Cloudflare Agents SDK `createMcpHandler`.
 - Bearer API-key authentication for Claude Web.
@@ -15,7 +18,7 @@ A remote, cloud-hosted MCP server for documentary production. Claude Web is the 
 - Visual candidate review state and explicit, user-confirmed rights-review state.
 - Bounded visual previews returned as MCP image content.
 
-The current v0.2.2 scope discovers and catalogs candidate assets. It does not yet download research assets or render video. No new paid service or API key is required for the initial providers.
+The current v0.2.5 scope discovers and catalogs candidate assets, returns persisted media URLs, and deduplicates the same provider asset across research runs. It does not yet download research assets or render video. No new paid service or API key is required for the initial providers.
 
 ## MCP tools
 
@@ -69,7 +72,7 @@ For automated deployment, add the following GitHub Actions repository secrets. T
 
 ## D1 migrations
 
-SQL migration history is stored in `migrations/` and tracked in `schema_migrations`. Migration 0003 adds the asset research run and candidate catalog tables.
+SQL migration history is stored in `migrations/` and tracked in `schema_migrations`. Migration 0003 adds the asset research run and candidate catalog; migration 0004 deduplicates the same provider asset across research runs. v0.3 proposed migrations are documented separately and have not been applied.
 
 ## Security and rights
 
