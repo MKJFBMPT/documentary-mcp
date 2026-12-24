@@ -366,15 +366,31 @@ async function searchLibraryOfCongress(
     url.searchParams.set("at", "results,pagination");
     url.searchParams.set("c", String(limit));
     const startedAt = Date.now();
-    const data = await fetchJson(url, "Library of Congress " + format.slug, 18000);
-    if (!Array.isArray(data.results)) {
-      throw new Error("Library of Congress " + format.slug + " response had no results array.");
+    const timeoutMs = 18000;
+    try {
+      const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
+      if (!Array.isArray(data.results)) {
+        throw new Error("Library of Congress " + format.slug + " response had no results array.");
+      }
+      return {
+        format,
+        results: data.results as Array<Record<string, any>>,
+        elapsedMs: Date.now() - startedAt
+      };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      const error = new Error(message) as Error & {
+        elapsedMs?: number;
+        timeoutMs?: number;
+        failureType?: string;
+        endpoint?: string;
+      };
+      error.elapsedMs = Date.now() - startedAt;
+      error.timeoutMs = timeoutMs;
+      error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
+      error.endpoint = url.toString();
+      throw error;
     }
-    return {
-      format,
-      results: data.results as Array<Record<string, any>>,
-      elapsedMs: Date.now() - startedAt
-    };
   }));
 
   const successfulBatches: Array<{
@@ -401,17 +417,33 @@ async function searchLibraryOfCongress(
         elapsedMs: result.value.elapsedMs
       };
     } else {
-      const message = result.reason instanceof Error ? result.reason.message : String(result.reason);
+      const failure = result.reason instanceof Error
+        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string }
+        : new Error(String(result.reason));
+      const message = failure.message;
       failures.push(format.slug + ": " + message);
       formatDiagnostics[format.slug] = {
         status: "failed",
+        failureType: failure.failureType ?? "request_error",
+        elapsedMs: failure.elapsedMs ?? null,
+        timeoutMs: failure.timeoutMs ?? null,
+        endpoint: failure.endpoint ?? null,
         error: message.slice(0, 300)
       };
     }
   });
 
   if (successfulBatches.length === 0 && failures.length > 0) {
-    throw new Error("All Library of Congress searches failed. " + failures.join("; "));
+    return {
+      candidates: [],
+      status: "failed",
+      error: ("All Library of Congress searches failed. " + failures.join("; ")).slice(0, 500),
+      diagnostics: {
+        formats: formatDiagnostics,
+        candidateCount: 0,
+        failureMode: "all_formats_failed"
+      }
+    };
   }
 
   const candidates = successfulBatches.flatMap(({ format, results }) =>
