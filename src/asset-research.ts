@@ -1,3 +1,4 @@
+import { selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
@@ -455,15 +456,12 @@ async function searchLibraryOfCongress(
       const sourcePageUrl = safeLocUrl(item.url) ?? safeLocUrl(item.id);
       if (!sourcePageUrl) return [];
 
-      // LoC's image_url is an array of size variants and can contain protocol-relative URLs.
+      // LoC image_url arrays are not consistently ordered across collections.
+      // Never treat a 150px thumbnail as an acquisition URL.
       const imageUrls = locImageUrls(item.image_url);
-      const thumbnailUrl =
-        imageUrls.find((url) => /(?:_150px\.|[?#]h=150(?:&|$))/i.test(url)) ??
-        imageUrls[0] ??
-        null;
-      const mediaUrl = format.type === "image"
-        ? imageUrls[imageUrls.length - 1] ?? null
-        : null;
+      const imageVariants = selectLocImageVariants(imageUrls);
+      const thumbnailUrl = imageVariants.thumbnailUrl;
+      const mediaUrl = format.type === "image" ? imageVariants.mediaUrl : null;
       const dimensions = locImageDimensions(mediaUrl ?? thumbnailUrl);
 
       const rightsRaw = item.rights ?? item.rights_advisory ?? item.rights_statement ?? null;
