@@ -29,7 +29,13 @@ function canonicalLocUrl(value) {
 }
 
 function isLocUrl(value) {
-  return Boolean(canonicalLocUrl(value));
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      (url.hostname === "loc.gov" || url.hostname.endsWith(".loc.gov"));
+  } catch {
+    return false;
+  }
 }
 
 export function collectLocImageVariants(record) {
