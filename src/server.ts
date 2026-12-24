@@ -993,6 +993,7 @@ function createServer() {
     }
   );
 
+  server.registerTool(
     "list_recent_jobs",
     {
       description: "List the most recent documentary jobs, optionally filtered by status.",
