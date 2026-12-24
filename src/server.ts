@@ -4,7 +4,7 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { discoverAssetCandidates, type AssetProvider, type AssetMediaType } from "./asset-research";
 
-const SERVER_VERSION = "0.2.4";
+const SERVER_VERSION = "0.2.5";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 const UPLOAD_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
