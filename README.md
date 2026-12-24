@@ -28,6 +28,7 @@ This is the foundation release. It does **not** yet perform research, asset disc
 | `create_documentary_job` | Create job and issue voice-over upload link |
 | `create_voiceover_upload` | Create a replacement one-time upload link |
 | `get_job_status` | Read job state and recent events |
+| `verify_job_storage` | Independently check that the job's media objects exist in R2 |
 | `list_recent_jobs` | List recent jobs |
 
 ## Upload flow
