@@ -251,7 +251,8 @@ function createServer() {
         voiceoverUploaded: Boolean(job.voiceover_key),
         assetCount: assetResult.results.length,
         objectCount: objects.length,
-        allObjectsPresent: objects.length > 0 && objects.every((object) => object.exists),
+        // An empty expected-object set is complete: there is nothing missing.
+        allObjectsPresent: objects.every((object) => object.exists),
         objects,
         assets: assetResult.results.map((asset) => ({
           assetId: asset.id,
