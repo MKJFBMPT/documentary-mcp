@@ -100,8 +100,8 @@ function locImageUrls(value: unknown): string[] {
 
 function locImageDimensions(value: string | null): { width: number | null; height: number | null } {
   if (!value) return { width: null, height: null };
-  const width = /(?:[?#&])w=(\\d+)/i.exec(value);
-  const height = /(?:[?#&])h=(\\d+)/i.exec(value);
+  const width = /(?:[?#&])w=(\d+)/i.exec(value);
+  const height = /(?:[?#&])h=(\d+)/i.exec(value);
   return {
     width: width ? asNumber(width[1]) : null,
     height: height ? asNumber(height[1]) : null
@@ -111,7 +111,7 @@ function locImageDimensions(value: string | null): { width: number | null; heigh
 function locMimeType(value: string | null): string | null {
   if (!value) return null;
   const pathname = value.split(/[?#]/, 1)[0].toLowerCase();
-  const extension = /\\.([a-z0-9]+)$/.exec(pathname)?.[1];
+  const extension = /\.([a-z0-9]+)$/.exec(pathname)?.[1];
   const mimeTypes: Record<string, string> = {
     jpg: "image/jpeg",
     jpeg: "image/jpeg",
@@ -422,7 +422,7 @@ async function searchLibraryOfCongress(
       // LoC's image_url is an array of size variants and can contain protocol-relative URLs.
       const imageUrls = locImageUrls(item.image_url);
       const thumbnailUrl =
-        imageUrls.find((url) => /(?:_150px\\.|[?#]h=150(?:&|$))/i.test(url)) ??
+        imageUrls.find((url) => /(?:_150px\.|[?#]h=150(?:&|$))/i.test(url)) ??
         imageUrls[0] ??
         null;
       const mediaUrl = format.type === "image"
@@ -469,13 +469,6 @@ async function searchLibraryOfCongress(
     })
   );
 
-  const candidateCountsByFormat = successfulBatches.reduce((counts, batch) => {
-    counts[batch.format.slug] = candidates.filter((candidate) =>
-      candidate.providerMetadata.collection === null ||
-      candidate.assetType === batch.format.type
-    ).length;
-    return counts;
-  }, {} as Record<string, number>);
 
   return {
     candidates,
