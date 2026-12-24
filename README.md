@@ -2,7 +2,7 @@
 
 A remote, cloud-hosted MCP server for documentary production. Claude Web is the controller; this service stores job state and media in Cloudflare.
 
-## Current scope: v0.2.1
+## Current scope: v0.2.2
 
 - Remote MCP endpoint at `/mcp` using Cloudflare Agents SDK `createMcpHandler`.
 - Bearer API-key authentication for Claude Web.
@@ -11,11 +11,11 @@ A remote, cloud-hosted MCP server for documentary production. Claude Web is the 
 - One-time, expiring browser upload links for voice-over audio.
 - Free-first asset discovery from Openverse, Wikimedia Commons and the Library of Congress.
 - Normalized asset candidate metadata, provider status and source/rights provenance in D1.
-- Library of Congress image variants are normalized into preview thumbnails and best-available image URLs, with per-format diagnostics and bounded request timeouts.
+- Library of Congress image variants are normalized into preview thumbnails and best-available image URLs. Each format reports endpoint, elapsed time, timeout threshold and failure type when a request fails.
 - Visual candidate review state and explicit, user-confirmed rights-review state.
 - Bounded visual previews returned as MCP image content.
 
-The current v0.2.1 scope discovers and catalogs candidate assets. It does not yet download research assets or render video. No new paid service or API key is required for the initial providers.
+The current v0.2.2 scope discovers and catalogs candidate assets. It does not yet download research assets or render video. No new paid service or API key is required for the initial providers.
 
 ## MCP tools
 
