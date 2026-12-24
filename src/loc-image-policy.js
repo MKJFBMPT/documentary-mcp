@@ -3,14 +3,33 @@ function positiveDimension(value) {
   return Number.isFinite(number) && number > 0 ? Math.round(number) : null;
 }
 
-function isLocUrl(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" &&
-      (url.hostname === "loc.gov" || url.hostname.endsWith(".loc.gov"));
-  } catch {
-    return false;
+function canonicalLocUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  let candidate = value.trim();
+  if (candidate.startsWith("//")) candidate = "https:" + candidate;
+  if (candidate.startsWith("http://")) {
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.hostname === "loc.gov" || parsed.hostname.endsWith(".loc.gov")) {
+        candidate = "https://" + candidate.slice("http://".length);
+      }
+    } catch {
+      return null;
+    }
   }
+  try {
+    const url = new URL(candidate);
+    return url.protocol === "https:" &&
+      (url.hostname === "loc.gov" || url.hostname.endsWith(".loc.gov"))
+      ? url.toString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isLocUrl(value) {
+  return Boolean(canonicalLocUrl(value));
 }
 
 export function collectLocImageVariants(record) {
@@ -18,10 +37,11 @@ export function collectLocImageVariants(record) {
   const seen = new Set();
 
   const add = (value, dimensions = {}) => {
-    if (typeof value !== "string" || !isLocUrl(value) || seen.has(value)) return;
-    seen.add(value);
+    const normalizedUrl = canonicalLocUrl(value);
+    if (!normalizedUrl || seen.has(normalizedUrl)) return;
+    seen.add(normalizedUrl);
     variants.push({
-      url: new URL(value).toString(),
+      url: normalizedUrl,
       width: positiveDimension(dimensions.width),
       height: positiveDimension(dimensions.height)
     });
@@ -112,7 +132,15 @@ export function selectLocImageVariants(input) {
 
   const fullSize = variants.filter((item) => !item.isThumbnail && !item.isLowResolution);
   if (fullSize.length === 0) {
-    return { thumbnailUrl, mediaUrl: null, width: null, height: null };
+    const bestPreview = thumbnails.length
+      ? [...thumbnails].sort((a, b) => b.area - a.area)[0]
+      : variants[0];
+    return {
+      thumbnailUrl,
+      mediaUrl: null,
+      width: bestPreview.width,
+      height: bestPreview.height
+    };
   }
 
   const ranked = [...fullSize].sort((a, b) => {
