@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
-import { createOpenverseTokenProvider, providerHeaders } from "./asset-provider-client.js";
-import { selectLocImageVariants } from "./loc-image-policy.js";
+import { createOpenverseTokenProvider, createProviderCooldownGuard, providerHeaders } from "./asset-provider-client.js";
+import { collectLocImageVariants, selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
@@ -151,9 +151,34 @@ const providerEnv = env as typeof env & {
   OPENVERSE_CLIENT_ID?: string;
   OPENVERSE_CLIENT_SECRET?: string;
 };
+const openverseRateLimitGuard = createProviderCooldownGuard({
+  provider: "Openverse",
+  readCooldownUntil: async () => {
+    const row = await env.DB.prepare(
+      "SELECT cooldown_until_ms FROM provider_rate_limits WHERE provider = ?"
+    ).bind("openverse").first<{ cooldown_until_ms: number }>();
+    return row?.cooldown_until_ms ?? 0;
+  },
+  writeCooldownUntil: async (cooldownUntil, retryAfterSeconds) => {
+    await env.DB.prepare(
+      "INSERT INTO provider_rate_limits (provider, cooldown_until_ms, retry_after_seconds, last_status_code, updated_at) " +
+      "VALUES (?, ?, ?, 429, ?) ON CONFLICT(provider) DO UPDATE SET " +
+      "cooldown_until_ms = MAX(provider_rate_limits.cooldown_until_ms, excluded.cooldown_until_ms), " +
+      "retry_after_seconds = CASE WHEN excluded.cooldown_until_ms >= provider_rate_limits.cooldown_until_ms " +
+      "THEN excluded.retry_after_seconds ELSE provider_rate_limits.retry_after_seconds END, " +
+      "last_status_code = 429, updated_at = excluded.updated_at"
+    ).bind(
+      "openverse",
+      cooldownUntil,
+      retryAfterSeconds,
+      new Date().toISOString()
+    ).run();
+  }
+});
 const getOpenverseAccessToken = createOpenverseTokenProvider({
   clientId: providerEnv.OPENVERSE_CLIENT_ID,
-  clientSecret: providerEnv.OPENVERSE_CLIENT_SECRET
+  clientSecret: providerEnv.OPENVERSE_CLIENT_SECRET,
+  onRateLimit: (retryAfter) => openverseRateLimitGuard.recordRetryAfter(retryAfter)
 });
 
 async function fetchJson(
@@ -168,6 +193,9 @@ async function fetchJson(
   });
   if (!response.ok) {
     const retryAfter = response.headers.get("retry-after");
+    if (provider === "Openverse" && response.status === 429) {
+      await openverseRateLimitGuard.recordRetryAfter(retryAfter);
+    }
     throw new Error(
       provider + " returned HTTP " + response.status +
       (retryAfter ? " (Retry-After: " + retryAfter + " seconds)" : "")
@@ -185,6 +213,7 @@ async function fetchJson(
 }
 
 async function searchOpenverse(query: string, limit: number): Promise<AssetCandidateDraft[]> {
+  await openverseRateLimitGuard.assertAvailable();
   const url = new URL("https://api.openverse.org/v1/images/");
   url.searchParams.set("q", query);
   url.searchParams.set("page_size", String(limit));
@@ -472,18 +501,49 @@ async function searchLibraryOfCongress(
     };
   }
 
-  const candidates = successfulBatches.flatMap(({ format, results }) =>
-    results.flatMap((item) => {
-      const sourcePageUrl = safeLocUrl(item.url) ?? safeLocUrl(item.id);
-      if (!sourcePageUrl) return [];
+  const candidates: AssetCandidateDraft[] = [];
+  let itemDetailLookups = 0;
+  let itemDetailLookupFailures = 0;
 
-      // LoC image_url arrays are not consistently ordered across collections.
-      // Never treat a 150px thumbnail as an acquisition URL.
-      const imageUrls = locImageUrls(item.image_url);
-      const imageVariants = selectLocImageVariants(imageUrls);
-      const thumbnailUrl = imageVariants.thumbnailUrl;
+  for (const { format, results } of successfulBatches) {
+    for (const item of results) {
+      const sourcePageUrl = safeLocUrl(item.url) ?? safeLocUrl(item.id);
+      if (!sourcePageUrl) continue;
+
+      // Search results can expose only a small preview. The item endpoint also
+      // exposes resource file URLs and dimensions, so consult it before
+      // treating a low-resolution preview as the downloadable media source.
+      const summaryVariants = collectLocImageVariants(item);
+      let allImageVariants = summaryVariants;
+      let imageVariants = selectLocImageVariants(allImageVariants);
+      let detailLookup = "not_needed";
+      if (!imageVariants.mediaUrl) {
+        itemDetailLookups += 1;
+        try {
+          const detailUrl = new URL(sourcePageUrl);
+          detailUrl.searchParams.set("fo", "json");
+          detailUrl.searchParams.set("at", "image_url,resources,item");
+          const details = await fetchJson(detailUrl, "Library of Congress item detail", 12000);
+          const detailVariants = collectLocImageVariants(details);
+          allImageVariants = [...summaryVariants, ...detailVariants];
+          imageVariants = selectLocImageVariants(allImageVariants);
+          detailLookup = "success";
+        } catch {
+          itemDetailLookupFailures += 1;
+          detailLookup = "failed";
+        }
+      }
+
+      const thumbnailUrl = format.type === "video"
+        ? (imageVariants.mediaUrl ?? imageVariants.thumbnailUrl)
+        : imageVariants.thumbnailUrl;
       const mediaUrl = format.type === "image" ? imageVariants.mediaUrl : null;
-      const dimensions = locImageDimensions(mediaUrl ?? thumbnailUrl);
+      const dimensions = mediaUrl
+        ? { width: imageVariants.width, height: imageVariants.height }
+        : {
+            width: imageVariants.width ?? locImageDimensions(thumbnailUrl).width,
+            height: imageVariants.height ?? locImageDimensions(thumbnailUrl).height
+          };
 
       const rightsRaw = item.rights ?? item.rights_advisory ?? item.rights_statement ?? null;
       const rightsStatement = Array.isArray(rightsRaw)
@@ -493,8 +553,8 @@ async function searchLibraryOfCongress(
         ? item.contributors.map((entry: unknown) => cleanText(entry)).filter(Boolean).join("; ")
         : cleanText(item.contributor ?? item.contributor_names);
 
-      return [{
-        provider: "library_of_congress" as const,
+      candidates.push({
+        provider: "library_of_congress",
         providerAssetId: String(item.id ?? sourcePageUrl),
         title: cleanText(item.title) ?? "Untitled Library of Congress item",
         description: cleanText(item.description),
@@ -518,11 +578,12 @@ async function searchLibraryOfCongress(
           collection: cleanText(item.partof),
           accessRestricted: Boolean(item.access_restricted),
           resourceCount: Array.isArray(item.resources) ? item.resources.length : null,
-          imageVariantCount: imageUrls.length
+          imageVariantCount: allImageVariants.length,
+          detailLookup
         }
-      } satisfies AssetCandidateDraft];
-    })
-  );
+      });
+    }
+  }
 
 
   return {
