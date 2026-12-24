@@ -3,10 +3,11 @@
   "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "Remote MCP server for autonomous documentary production",
+  "description": "Remote MCP server for documentary production",
   "scripts": {
     "build": "cf build",
     "deploy": "cf deploy",
+    "test": "node --test tests/*.test.mjs",
     "types": "cf workers types"
   },
   "dependencies": {
