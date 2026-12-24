@@ -50,6 +50,69 @@ jobs:
           node --input-type=module -e 'import fs from "node:fs"; fs.writeFileSync(".secrets.json", JSON.stringify({ MCP_API_KEY: process.env.MCP_API_KEY }));'
           npx cf deploy --prebuilt --secrets-file .secrets.json
 
+      - name: Smoke test deployed MCP
+        if: github.event_name == 'push'
+        env:
+          MCP_API_KEY: ${{ secrets.MCP_API_KEY }}
+        run: |
+          node --input-type=module <<'NODE'
+          const base = "https://documentary-mcp.152mkjishh.workers.dev";
+
+          const healthResponse = await fetch(`${base}/health`);
+          if (!healthResponse.ok) {
+            throw new Error(`Health endpoint returned HTTP ${healthResponse.status}`);
+          }
+          const health = await healthResponse.json();
+          if (health.ok !== true || health.database !== "connected" || health.storage !== "connected") {
+            throw new Error(`Health check failed: ${JSON.stringify(health)}`);
+          }
+
+          const initRequest = {
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-11-25",
+              capabilities: {},
+              clientInfo: { name: "documentary-mcp-ci", version: "1.0.0" }
+            }
+          };
+          const headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream"
+          };
+
+          const unauthorized = await fetch(`${base}/mcp`, {
+            method: "POST",
+            headers: { ...headers, Authorization: "Bearer invalid-smoke-test-key" },
+            body: JSON.stringify(initRequest)
+          });
+          if (unauthorized.status !== 401) {
+            throw new Error(`MCP auth gate expected HTTP 401, got ${unauthorized.status}`);
+          }
+
+          if (!process.env.MCP_API_KEY) {
+            throw new Error("MCP_API_KEY repository secret is missing");
+          }
+          const mcpResponse = await fetch(`${base}/mcp`, {
+            method: "POST",
+            headers: { ...headers, Authorization: `Bearer ${process.env.MCP_API_KEY}` },
+            body: JSON.stringify(initRequest)
+          });
+          const mcpBody = await mcpResponse.text();
+          if (!mcpResponse.ok || !mcpBody.includes("documentary-mcp")) {
+            throw new Error(`Authenticated MCP initialize failed (HTTP ${mcpResponse.status}): ${mcpBody.slice(0, 1500)}`);
+          }
+
+          console.log(JSON.stringify({
+            health: "passed",
+            database: health.database,
+            storage: health.storage,
+            unauthorizedRequest: unauthorized.status,
+            authenticatedMcpInitialize: mcpResponse.status
+          }));
+          NODE
+
       - name: Remove temporary secret file
         if: always()
         run: rm -f .secrets.json
