@@ -91,15 +91,23 @@ test("rejects an upstream HTTP failure without creating a stream", async (t) => 
 });
 
 test("propagates a source stream failure after validating the initial signature", async (t) => {
-  mockFetch(t, async () => new Response(new ReadableStream({
-    start(controller) {
-      controller.enqueue(validJpeg);
-      controller.error(new Error("simulated upstream stream failure"));
-    }
-  }), {
-    status: 200,
-    headers: { "content-type": "image/jpeg" }
-  }));
+  mockFetch(t, async () => {
+    let sent = false;
+    const body = new ReadableStream({
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(validJpeg);
+        } else {
+          controller.error(new Error("simulated upstream stream failure"));
+        }
+      }
+    }, { highWaterMark: 0 });
+    return new Response(body, {
+      status: 200,
+      headers: { "content-type": "image/jpeg" }
+    });
+  });
 
   const prepared = await prepareCandidateMediaStream(input());
   const reader = prepared.stream.getReader();
