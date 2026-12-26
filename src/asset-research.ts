@@ -618,9 +618,13 @@ async function searchLibraryOfCongress(
         selectedMediaUrl: imageVariants.mediaUrl,
         selectionResult: imageVariants.mediaUrl
           ? "full_resolution_image_found"
-          : allImageVariants.length
-            ? "only_preview_or_unknown_size_images_found"
-            : "no_usable_image_file_link_found"
+          : detailResult?.status === "failed"
+            ? (detailResult.httpStatus
+                ? "item_detail_lookup_failed_http_" + detailResult.httpStatus
+                : "item_detail_lookup_failed")
+            : allImageVariants.length
+              ? "only_preview_or_unknown_size_images_found"
+              : "no_usable_image_file_link_found"
       };
       itemDiagnostics.push(itemImageDiagnostics);
 
