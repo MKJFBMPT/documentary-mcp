@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { createOpenverseTokenProvider, createProviderCooldownGuard, providerHeaders } from "./asset-provider-client.js";
+import { fetchWithRetry } from "./retry-fetch.js";
 import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, locPreviewThumbnailUrl, selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
@@ -549,11 +550,17 @@ async function searchLibraryOfCongress(
   );
   const detailResults = await Promise.all(detailTargets.map(async ({ item, url }) => {
     const startedAt = Date.now();
+    let attempts = 0;
     try {
-      const response = await fetch(new URL(url), {
-        headers: providerHeaders(),
-        signal: AbortSignal.timeout(8000)
-      });
+      const fetched = await fetchWithRetry(
+        () => fetch(new URL(url), {
+          headers: providerHeaders(),
+          signal: AbortSignal.timeout(8000)
+        }),
+        { maxAttempts: 2, retryDelayMs: 250 }
+      );
+      const response = fetched.response;
+      attempts = fetched.attempts;
       const cacheHeaders = {
         age: response.headers.get("age"),
         cacheControl: response.headers.get("cache-control"),
@@ -566,7 +573,7 @@ async function searchLibraryOfCongress(
         const body = await response.text().catch(() => "");
         return [item, {
           status: "failed" as const, variants: [], httpStatus: response.status,
-          durationMs: Date.now() - startedAt, cacheHeaders,
+          durationMs: Date.now() - startedAt, attempts, cacheHeaders,
           error: ("Library of Congress item detail returned HTTP " + response.status +
             (body ? ": " + body.slice(0, 160) : "")).slice(0, 300)
         }] as const;
@@ -574,12 +581,12 @@ async function searchLibraryOfCongress(
       const details = await response.json() as Record<string, any>;
       return [item, {
         status: "success" as const, variants: collectLocImageVariants(details),
-        httpStatus: response.status, durationMs: Date.now() - startedAt, cacheHeaders
+        httpStatus: response.status, durationMs: Date.now() - startedAt, attempts, cacheHeaders
       }] as const;
     } catch (error) {
       return [item, {
         status: "failed" as const, variants: [], httpStatus: null,
-        durationMs: Date.now() - startedAt, cacheHeaders: null,
+        durationMs: Date.now() - startedAt, attempts: attempts || 2, cacheHeaders: null,
         error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
       }] as const;
     }
@@ -611,6 +618,7 @@ async function searchLibraryOfCongress(
         detailLookup,
         detailLookupHttpStatus: detailResult?.httpStatus ?? null,
         detailLookupDurationMs: detailResult?.durationMs ?? null,
+        detailLookupAttempts: detailResult?.attempts ?? null,
         detailLookupCacheHeaders: detailResult?.cacheHeaders ?? null,
         detailLookupError: detailResult?.error ?? null,
         searchResultImageLinks: describeLocImageVariants(summaryVariants, summaryVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
