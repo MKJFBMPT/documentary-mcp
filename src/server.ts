@@ -536,12 +536,19 @@ function createServer() {
           });
           const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
           const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
-          if (!response.ok || !allowedTypes.includes(contentType)) {
-            throw new Error("Thumbnail fetch failed or returned an unsupported image type.");
+          if (!response.ok) {
+            throw new Error("Thumbnail HTTP " + response.status + " " + response.statusText);
+          }
+          if (!allowedTypes.includes(contentType)) {
+            throw new Error("Unsupported thumbnail content-type: " + (contentType || "missing") +
+              " (HTTP " + response.status + ")");
           }
           const bytes = new Uint8Array(await response.arrayBuffer());
-          if (bytes.byteLength === 0 || bytes.byteLength > 180000) {
-            throw new Error("Thumbnail exceeded the 180 KB preview limit.");
+          if (bytes.byteLength === 0) {
+            throw new Error("Thumbnail response was empty (HTTP " + response.status + ").");
+          }
+          if (bytes.byteLength > 180000) {
+            throw new Error("Thumbnail size " + bytes.byteLength + " bytes exceeded the 180000-byte preview limit.");
           }
           let binary = "";
           for (let offset = 0; offset < bytes.length; offset += 0x8000) {
