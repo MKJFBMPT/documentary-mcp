@@ -110,7 +110,12 @@ export function selectLocImageVariants(input) {
     const knownMaxDimension = Math.max(width ?? 0, height ?? 0);
     const area = width && height ? width * height : knownMaxDimension;
     const isThumbnail = thumbName || (width !== null && width <= 150) || (height !== null && height <= 150);
-    const isFullResolution = knownMaxDimension >= 600 && !isThumbnail;
+    // LOC's *_v.jpg files are service derivatives, not the archival master.
+    // Only treat an explicit original/master file or a very large scan as
+    // full-resolution; ordinary 600–1500px display copies remain previews.
+    const originalFile = /(?:^|[_-])(?:original|orig|master)(?:[_-]|\.)/i.test(parsed.pathname) ||
+      /\.(?:tif|tiff|jp2)$/i.test(parsed.pathname);
+    const isFullResolution = (originalFile || knownMaxDimension >= 3000) && !isThumbnail;
 
     return [{
       url: parsed.toString(),
@@ -188,11 +193,19 @@ export function buildLocItemDetailUrl(record) {
 export function describeLocImageVariants(variants, selectedMediaUrl = null) {
   return (Array.isArray(variants) ? variants : []).map((variant) => {
     const url = variant.url;
-    const width = positiveDimension(variant.width);
-    const height = positiveDimension(variant.height);
+    const parsed = new URL(url);
+    const metadata = parsed.search + "&" + parsed.hash;
+    const widthMatch = /(?:[?&#])w=(\d+)/i.exec(metadata);
+    const heightMatch = /(?:[?&#])h=(\d+)/i.exec(metadata);
+    const width = positiveDimension(variant.width) ??
+      (widthMatch ? positiveDimension(widthMatch[1]) : null);
+    const height = positiveDimension(variant.height) ??
+      (heightMatch ? positiveDimension(heightMatch[1]) : null);
     const isSmall = (width !== null && width <= 150) || (height !== null && height <= 150) ||
-      new URL(url).pathname.toLowerCase().includes("_150px.");
-    const isFullResolution = Math.max(width ?? 0, height ?? 0) >= 600 && !isSmall;
+      parsed.pathname.toLowerCase().includes("_150px.");
+    const originalFile = /(?:^|[_-])(?:original|orig|master)(?:[_-]|\.)/i.test(parsed.pathname) ||
+      /\.(?:tif|tiff|jp2)$/i.test(parsed.pathname);
+    const isFullResolution = (originalFile || Math.max(width ?? 0, height ?? 0) >= 3000) && !isSmall;
     return {
       url,
       width,
