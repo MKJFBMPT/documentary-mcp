@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectLocImageVariants, selectLocImageVariants } from "../src/loc-image-policy.js";
+import { collectLocImageVariants, locPreviewThumbnailUrl, selectLocImageVariants } from "../src/loc-image-policy.js";
 
 test("prefers an archival LOC original over a service-sized v derivative", () => {
   const result = selectLocImageVariants([
@@ -148,5 +148,31 @@ test("maps LOC v.jpg service derivative to lightweight 150px preview", async () 
   assert.equal(
     locPreviewThumbnailUrl("https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680"),
     "https://tile.loc.gov/service/pnp/example_150px.jpg#h=1024&w=680"
+  );
+});
+
+
+test("maps real LOC P&P v.jpg filenames without an underscore to 150px previews", () => {
+  assert.equal(
+    locPreviewThumbnailUrl("https://tile.loc.gov/service/pnp/ppmsca/09000/09078/00652v.jpg#h=1024&w=680"),
+    "https://tile.loc.gov/service/pnp/ppmsca/09000/09078/00652_150px.jpg#h=1024&w=680"
+  );
+});
+
+test("maps underscore and non-underscore LOC P&P v derivatives consistently", () => {
+  assert.equal(
+    locPreviewThumbnailUrl("https://tile.loc.gov/service/pnp/example_v.jpg?download=1#h=1024&w=680"),
+    "https://tile.loc.gov/service/pnp/example_150px.jpg?download=1#h=1024&w=680"
+  );
+  assert.equal(
+    locPreviewThumbnailUrl("https://tile.loc.gov/service/pnp/00652v.jpg"),
+    "https://tile.loc.gov/service/pnp/00652_150px.jpg"
+  );
+});
+
+test("does not rewrite v.jpg outside LOC P&P service paths", () => {
+  assert.equal(
+    locPreviewThumbnailUrl("https://tile.loc.gov/service/other/00652v.jpg"),
+    "https://tile.loc.gov/service/other/00652v.jpg"
   );
 });
