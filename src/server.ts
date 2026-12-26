@@ -5,6 +5,7 @@ import { z } from "zod";
 import { discoverAssetCandidates, type AssetProvider, type AssetMediaType } from "./asset-research";
 import { AssetAcquisitionError, prepareCandidateMediaStream } from "./asset-acquisition";
 import { evaluateAcquisitionRightsGate, hasRightsMetadataChanged, type AcquisitionGateFailure } from "./asset-rights-policy.js";
+import { fetchWithRetry } from "./retry-fetch.js";
 
 const SERVER_VERSION = "0.3.0";
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
@@ -522,6 +523,7 @@ function createServer() {
           content.push({ type: "text", text: "No thumbnail URL is available for this candidate." });
           continue;
         }
+        let previewAttempts = 0;
         try {
           const previewUrl = new URL(candidate.thumbnail_url);
           if (previewUrl.protocol !== "https:" ||
@@ -530,10 +532,15 @@ function createServer() {
               previewUrl.hostname.endsWith(".internal")) {
             throw new Error("Thumbnail URL is not an allowed public HTTPS URL.");
           }
-          const response = await fetch(previewUrl, {
-            headers: { Accept: "image/jpeg,image/png,image/webp,image/gif" },
-            signal: AbortSignal.timeout(8000)
-          });
+          const fetched = await fetchWithRetry(
+            () => fetch(previewUrl, {
+              headers: { Accept: "image/jpeg,image/png,image/webp,image/gif" },
+              signal: AbortSignal.timeout(8000)
+            }),
+            { maxAttempts: 2, retryDelayMs: 250 }
+          );
+          const response = fetched.response;
+          previewAttempts = fetched.attempts;
           const contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
           const allowedTypes = ["image/jpeg", "image/png", "image/webp", "image/gif"];
           if (!response.ok) {
@@ -562,7 +569,7 @@ function createServer() {
         } catch (error) {
           content.push({
             type: "text",
-            text: "Preview unavailable: " + (error instanceof Error ? error.message : String(error))
+            text: "Preview unavailable after " + (previewAttempts || 2) + " attempt(s): " + (error instanceof Error ? error.message : String(error))
           });
         }
       }

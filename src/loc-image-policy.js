@@ -151,14 +151,13 @@ export function selectLocImageVariants(input) {
     : [...fullSize].sort((a, b) => a.area - b.area)[0]).url;
 
   if (fullSize.length === 0) {
-    const bestPreview = previews.length
-      ? [...previews].sort((a, b) => b.area - a.area)[0]
-      : variants[0];
+    // Candidate width/height describe the acquisition media, not its preview.
+    // Do not report v.jpg/thumbnail dimensions as if they belonged to a master.
     return {
       thumbnailUrl,
       mediaUrl: null,
-      width: bestPreview.width,
-      height: bestPreview.height
+      width: null,
+      height: null
     };
   }
 
