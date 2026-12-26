@@ -2,16 +2,35 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { collectLocImageVariants, selectLocImageVariants } from "../src/loc-image-policy.js";
 
-test("selects the largest LOC image even when the API array order is inconsistent", () => {
+test("prefers an archival LOC original over a service-sized v derivative", () => {
   const result = selectLocImageVariants([
     "https://tile.loc.gov/service/pnp/example_150px.jpg",
     "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680",
-    "https://tile.loc.gov/service/pnp/example_r.jpg#h=640&w=425"
+    "https://tile.loc.gov/storage-services/service/pnp/example_original.tif#h=6400&w=4250"
   ]);
-  assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/example_150px.jpg");
-  assert.equal(result.mediaUrl, "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680");
+  assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680");
+  assert.equal(result.mediaUrl, "https://tile.loc.gov/storage-services/service/pnp/example_original.tif#h=6400&w=4250");
+  assert.equal(result.width, 4250);
+  assert.equal(result.height, 6400);
+});
+
+test("does not label a 1024px LOC v derivative as full resolution", () => {
+  const result = selectLocImageVariants([
+    "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680"
+  ]);
+  assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680");
+  assert.equal(result.mediaUrl, null);
   assert.equal(result.width, 680);
   assert.equal(result.height, 1024);
+});
+
+test("diagnostics recover width and height from LOC URL fragments", async () => {
+  const { describeLocImageVariants } = await import("../src/loc-image-policy.js");
+  const url = "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680";
+  const [entry] = describeLocImageVariants([{ url, width: null, height: null }]);
+  assert.equal(entry.width, 680);
+  assert.equal(entry.height, 1024);
+  assert.equal(entry.decision, "not_selected_dimensions_unknown_or_too_small");
 });
 
 test("never promotes a 150px thumbnail to the acquisition media URL", () => {
@@ -26,9 +45,9 @@ test("chooses the largest known variant rather than simply the last URL", () => 
   const result = selectLocImageVariants([
     "https://tile.loc.gov/service/pnp/a.jpg#h=640&w=425",
     "https://tile.loc.gov/service/pnp/b.jpg#h=150&w=100",
-    "https://tile.loc.gov/service/pnp/c.jpg#h=1024&w=680"
+    "https://tile.loc.gov/storage-services/service/pnp/c_original.tif#h=6400&w=4250"
   ]);
-  assert.match(result.mediaUrl, /c\.jpg/);
+  assert.match(result.mediaUrl, /c_original\.tif/);
 });
 
 test("rejects non-LOC and non-HTTPS URLs", () => {
@@ -117,7 +136,7 @@ test("describes why LOC image variants were not selected", async () => {
   const { describeLocImageVariants } = await import("../src/loc-image-policy.js");
   const variants = [
     { url: "https://tile.loc.gov/service/pnp/a_150px.jpg", width: 100, height: 150 },
-    { url: "https://tile.loc.gov/service/pnp/a_v.jpg", width: 680, height: 1024 }
+    { url: "https://tile.loc.gov/storage-services/service/pnp/a_original.tif", width: 6000, height: 3257 }
   ];
   const result = describeLocImageVariants(variants, variants[1].url);
   assert.equal(result[0].decision, "rejected_small_preview");

@@ -410,33 +410,42 @@ async function searchLibraryOfCongress(
     url.searchParams.set("at", "results,pagination");
     url.searchParams.set("c", String(limit));
     const startedAt = Date.now();
-    // LoC search can be slow under upstream load; keep the bound below typical MCP client deadlines.
-    const timeoutMs = 28000;
-    try {
-      const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
-      if (!Array.isArray(data.results)) {
-        throw new Error("Library of Congress " + format.slug + " response had no results array.");
+    // Two bounded attempts fit within common MCP client deadlines while
+    // allowing a transient LOC timeout/network failure to recover.
+    const timeoutMs = 12000;
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
+        if (!Array.isArray(data.results)) {
+          throw new Error("Library of Congress " + format.slug + " response had no results array.");
+        }
+        return {
+          format,
+          results: data.results as Array<Record<string, any>>,
+          elapsedMs: Date.now() - startedAt,
+          timeoutMs,
+          attempts: attempt
+        };
+      } catch (cause) {
+        lastError = cause;
+        if (attempt < 2) continue;
       }
-      return {
-        format,
-        results: data.results as Array<Record<string, any>>,
-        elapsedMs: Date.now() - startedAt,
-        timeoutMs
-      };
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      const error = new Error(message) as Error & {
-        elapsedMs?: number;
-        timeoutMs?: number;
-        failureType?: string;
-        endpoint?: string;
-      };
-      error.elapsedMs = Date.now() - startedAt;
-      error.timeoutMs = timeoutMs;
-      error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
-      error.endpoint = url.toString();
-      throw error;
     }
+    const message = lastError instanceof Error ? lastError.message : String(lastError);
+    const error = new Error(message) as Error & {
+      elapsedMs?: number;
+      timeoutMs?: number;
+      failureType?: string;
+      endpoint?: string;
+      attempts?: number;
+    };
+    error.elapsedMs = Date.now() - startedAt;
+    error.timeoutMs = timeoutMs;
+    error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
+    error.endpoint = url.toString();
+    error.attempts = 2;
+    throw error;
   }));
 
   const successfulBatches: Array<{
@@ -444,6 +453,7 @@ async function searchLibraryOfCongress(
     results: Array<Record<string, any>>;
     elapsedMs: number;
     timeoutMs: number;
+    attempts: number;
   }> = [];
   const formatDiagnostics: Record<string, unknown> = {};
   const failures: string[] = [];
@@ -462,11 +472,12 @@ async function searchLibraryOfCongress(
         rawResultCount: result.value.results.length,
         ...imageUrlCounts,
         elapsedMs: result.value.elapsedMs,
-        timeoutMs: result.value.timeoutMs
+        timeoutMs: result.value.timeoutMs,
+        attempts: result.value.attempts
       };
     } else {
       const failure = result.reason instanceof Error
-        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string }
+        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string; attempts?: number }
         : new Error(String(result.reason));
       const message = failure.message;
       failures.push(format.slug + ": " + message);
@@ -475,6 +486,7 @@ async function searchLibraryOfCongress(
         failureType: failure.failureType ?? "request_error",
         elapsedMs: failure.elapsedMs ?? null,
         timeoutMs: failure.timeoutMs ?? null,
+        attempts: failure.attempts ?? 1,
         endpoint: failure.endpoint ?? null,
         error: message.slice(0, 300)
       };
@@ -496,8 +508,25 @@ async function searchLibraryOfCongress(
 
   const candidates: AssetCandidateDraft[] = [];
   const itemDiagnostics: Array<Record<string, unknown>> = [];
-  let itemDetailLookups = 0;
-  let itemDetailLookupFailures = 0;
+  const detailTargets = successfulBatches.flatMap(({ results }) =>
+    results.map((item) => ({ item, url: buildLocItemDetailUrl(item) }))
+      .filter((entry): entry is { item: Record<string, any>; url: string } => Boolean(entry.url))
+  );
+  const detailResults = await Promise.all(detailTargets.map(async ({ item, url }) => {
+    try {
+      const details = await fetchJson(new URL(url), "Library of Congress item detail", 8000);
+      return [item, { status: "success" as const, variants: collectLocImageVariants(details) }] as const;
+    } catch (error) {
+      return [item, {
+        status: "failed" as const,
+        variants: [],
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
+      }] as const;
+    }
+  }));
+  const detailResultByItem = new Map(detailResults);
+  const itemDetailLookups = detailTargets.length;
+  const itemDetailLookupFailures = detailResults.filter(([, result]) => result.status === "failed").length;
 
   for (const { format, results } of successfulBatches) {
     for (const item of results) {
@@ -509,32 +538,19 @@ async function searchLibraryOfCongress(
       // exposes resource file URLs and dimensions, so consult it before
       // treating a low-resolution preview as the downloadable media source.
       const summaryVariants = collectLocImageVariants(item);
-      let allImageVariants = summaryVariants;
-      let imageVariants = selectLocImageVariants(allImageVariants);
-      let detailLookup = imageVariants.mediaUrl ? "not_needed_full_size_in_search_result" :
-        itemDetailUrl ? "not_started" : "no_item_endpoint";
-      let detailVariants: ReturnType<typeof collectLocImageVariants> = [];
-      if (!imageVariants.mediaUrl && itemDetailUrl) {
-        itemDetailLookups += 1;
-        try {
-          const details = await fetchJson(new URL(itemDetailUrl), "Library of Congress item detail", 12000);
-          detailVariants = collectLocImageVariants(details);
-          allImageVariants = [...summaryVariants, ...detailVariants];
-          imageVariants = selectLocImageVariants(allImageVariants);
-          detailLookup = "success";
-        } catch {
-          itemDetailLookupFailures += 1;
-          detailLookup = "failed";
-        }
-      }
+      const detailResult = detailResultByItem.get(item);
+      const detailVariants: ReturnType<typeof collectLocImageVariants> = detailResult?.variants ?? [];
+      const allImageVariants = [...summaryVariants, ...detailVariants];
+      const imageVariants = selectLocImageVariants(allImageVariants);
+      const detailLookup = detailResult?.status ?? (itemDetailUrl ? "not_started" : "no_item_endpoint");
       const itemImageDiagnostics = {
         itemId: String(item.id ?? item.url ?? sourcePageUrl),
         title: cleanText(item.title) ?? "Untitled Library of Congress item",
         sourcePageUrl,
         detailUrl: itemDetailUrl,
         detailLookup,
-        searchResultImageLinks: describeLocImageVariants(summaryVariants),
-        itemDetailImageLinks: describeLocImageVariants(detailVariants, imageVariants.mediaUrl),
+        searchResultImageLinks: describeLocImageVariants(summaryVariants, summaryVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
+        itemDetailImageLinks: describeLocImageVariants(detailVariants, detailVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
         selectedMediaUrl: imageVariants.mediaUrl,
         selectionResult: imageVariants.mediaUrl
           ? "full_resolution_image_found"
@@ -543,6 +559,10 @@ async function searchLibraryOfCongress(
             : "no_usable_image_file_link_found"
       };
       itemDiagnostics.push(itemImageDiagnostics);
+
+      // Do not surface collection/landing pages as image candidates when no
+      // usable image file exists, but retain their diagnostics for audit.
+      if (format.type === "image" && !imageVariants.thumbnailUrl && !imageVariants.mediaUrl) continue;
 
       const thumbnailUrl = format.type === "video"
         ? (imageVariants.mediaUrl ?? imageVariants.thumbnailUrl)
