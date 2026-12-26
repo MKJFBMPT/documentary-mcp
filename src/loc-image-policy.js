@@ -169,7 +169,7 @@ export function buildLocItemDetailUrl(record) {
       if (
         (url.protocol === "https:" || url.protocol === "http:") &&
         (host === "loc.gov" || host.endsWith(".loc.gov")) &&
-        /^\\/item\\//.test(url.pathname)
+        url.pathname.startsWith("/item/")
       ) {
         url.protocol = "https:";
         url.search = "";
