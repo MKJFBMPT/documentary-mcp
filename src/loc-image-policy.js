@@ -16,7 +16,7 @@ function canonicalLocImageUrl(value) {
     if (
       url.protocol !== "https:" ||
       !LOC_IMAGE_HOSTS.has(url.hostname.toLowerCase()) ||
-      !IMAGE_FILE_EXTENSION.test(url.pathname)
+        url.pathname.startsWith("/item/")
     ) {
       return null;
     }
@@ -192,7 +192,7 @@ export function describeLocImageVariants(variants, selectedMediaUrl = null) {
     const width = positiveDimension(variant.width);
     const height = positiveDimension(variant.height);
     const isSmall = (width !== null && width <= 150) || (height !== null && height <= 150) ||
-      /_150px\\./i.test(new URL(url).pathname);
+      new URL(url).pathname.toLowerCase().includes("_150px.");
     const isFullResolution = Math.max(width ?? 0, height ?? 0) >= 600 && !isSmall;
     return {
       url,
