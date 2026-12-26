@@ -453,6 +453,7 @@ async function searchLibraryOfCongress(
     results: Array<Record<string, any>>;
     elapsedMs: number;
     timeoutMs: number;
+    attempts: number;
   }> = [];
   const formatDiagnostics: Record<string, unknown> = {};
   const failures: string[] = [];
@@ -476,7 +477,7 @@ async function searchLibraryOfCongress(
       };
     } else {
       const failure = result.reason instanceof Error
-        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string }
+        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string; attempts?: number }
         : new Error(String(result.reason));
       const message = failure.message;
       failures.push(format.slug + ": " + message);
