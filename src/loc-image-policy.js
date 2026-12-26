@@ -96,9 +96,11 @@ export function locPreviewThumbnailUrl(value) {
   const canonical = canonicalLocImageUrl(value);
   if (!canonical) return null;
   const url = new URL(canonical);
-  // Prefer LOC's lightweight 150px derivative for Claude preview payloads.
-  if (/_v\.jpg$/i.test(url.pathname)) {
-    url.pathname = url.pathname.replace(/_v\.jpg$/i, "_150px.jpg");
+  // LOC P&P filenames commonly end in "v.jpg" (without an underscore),
+  // while some derivatives use "_v.jpg". Only rewrite service/pnp image paths.
+  // Preserve URL query/hash metadata when selecting the lightweight derivative.
+  if (url.pathname.includes("/service/pnp/") && /_?v\.jpg$/i.test(url.pathname)){
+    url.pathname = url.pathname.replace(/_?v\.jpg$/i, "_150px.jpg");
     return url.toString();
   }
   if (/_150px\./i.test(url.pathname)) return url.toString();
