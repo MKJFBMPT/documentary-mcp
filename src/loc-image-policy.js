@@ -92,6 +92,19 @@ export function collectLocImageVariants(record) {
   return variants;
 }
 
+export function locPreviewThumbnailUrl(value) {
+  const canonical = canonicalLocImageUrl(value);
+  if (!canonical) return null;
+  const url = new URL(canonical);
+  // Prefer LOC's lightweight 150px derivative for Claude preview payloads.
+  if (/_v\.jpg$/i.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/_v\.jpg$/i, "_150px.jpg");
+    return url.toString();
+  }
+  if (/_150px\./i.test(url.pathname)) return url.toString();
+  return url.toString();
+}
+
 export function selectLocImageVariants(input) {
   const variants = (Array.isArray(input) ? input : []).flatMap((value) => {
     const rawUrl = typeof value === "string" ? value : value?.url;
