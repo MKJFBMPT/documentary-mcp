@@ -410,33 +410,42 @@ async function searchLibraryOfCongress(
     url.searchParams.set("at", "results,pagination");
     url.searchParams.set("c", String(limit));
     const startedAt = Date.now();
-    // LoC search can be slow under upstream load; keep the bound below typical MCP client deadlines.
-    const timeoutMs = 28000;
-    try {
-      const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
-      if (!Array.isArray(data.results)) {
-        throw new Error("Library of Congress " + format.slug + " response had no results array.");
+    // Two bounded attempts fit within common MCP client deadlines while
+    // allowing a transient LOC timeout/network failure to recover.
+    const timeoutMs = 12000;
+    let lastError: unknown = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
+        if (!Array.isArray(data.results)) {
+          throw new Error("Library of Congress " + format.slug + " response had no results array.");
+        }
+        return {
+          format,
+          results: data.results as Array<Record<string, any>>,
+          elapsedMs: Date.now() - startedAt,
+          timeoutMs,
+          attempts: attempt
+        };
+      } catch (cause) {
+        lastError = cause;
+        if (attempt < 2) continue;
       }
-      return {
-        format,
-        results: data.results as Array<Record<string, any>>,
-        elapsedMs: Date.now() - startedAt,
-        timeoutMs
-      };
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
-      const error = new Error(message) as Error & {
-        elapsedMs?: number;
-        timeoutMs?: number;
-        failureType?: string;
-        endpoint?: string;
-      };
-      error.elapsedMs = Date.now() - startedAt;
-      error.timeoutMs = timeoutMs;
-      error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
-      error.endpoint = url.toString();
-      throw error;
     }
+    const message = lastError instanceof Error ? lastError.message : String(lastError);
+    const error = new Error(message) as Error & {
+      elapsedMs?: number;
+      timeoutMs?: number;
+      failureType?: string;
+      endpoint?: string;
+      attempts?: number;
+    };
+    error.elapsedMs = Date.now() - startedAt;
+    error.timeoutMs = timeoutMs;
+    error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
+    error.endpoint = url.toString();
+    error.attempts = 2;
+    throw error;
   }));
 
   const successfulBatches: Array<{
@@ -462,7 +471,8 @@ async function searchLibraryOfCongress(
         rawResultCount: result.value.results.length,
         ...imageUrlCounts,
         elapsedMs: result.value.elapsedMs,
-        timeoutMs: result.value.timeoutMs
+        timeoutMs: result.value.timeoutMs,
+        attempts: result.value.attempts
       };
     } else {
       const failure = result.reason instanceof Error
@@ -475,6 +485,7 @@ async function searchLibraryOfCongress(
         failureType: failure.failureType ?? "request_error",
         elapsedMs: failure.elapsedMs ?? null,
         timeoutMs: failure.timeoutMs ?? null,
+        attempts: failure.attempts ?? 1,
         endpoint: failure.endpoint ?? null,
         error: message.slice(0, 300)
       };
