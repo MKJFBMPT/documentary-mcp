@@ -20,8 +20,8 @@ test("does not label a 1024px LOC v derivative as full resolution", () => {
   ]);
   assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680");
   assert.equal(result.mediaUrl, null);
-  assert.equal(result.width, 680);
-  assert.equal(result.height, 1024);
+  assert.equal(result.width, null);
+  assert.equal(result.height, null);
 });
 
 test("diagnostics recover width and height from LOC URL fragments", async () => {
@@ -84,8 +84,8 @@ test("treats small 314x420 preview images as thumbnails, not full-size media", (
   ]);
   assert.equal(result.thumbnailUrl, "https://tile.loc.gov/service/pnp/small.jpg");
   assert.equal(result.mediaUrl, null);
-  assert.equal(result.width, 314);
-  assert.equal(result.height, 420);
+  assert.equal(result.width, null);
+  assert.equal(result.height, null);
 });
 
 test("extracts full-resolution image files from LOC resource endpoint page/resources/files", () => {
@@ -175,4 +175,17 @@ test("does not rewrite v.jpg outside LOC P&P service paths", () => {
     locPreviewThumbnailUrl("https://tile.loc.gov/service/other/00652v.jpg"),
     "https://tile.loc.gov/service/other/00652v.jpg"
   );
+});
+
+
+test("keeps preview dimensions in diagnostics without assigning them to acquisition media", async () => {
+  const { describeLocImageVariants } = await import("../src/loc-image-policy.js");
+  const preview = { url: "https://tile.loc.gov/service/pnp/00652v.jpg#h=743&w=1024", width: 1024, height: 743 };
+  const selected = selectLocImageVariants([preview]);
+  const [diagnostic] = describeLocImageVariants([preview]);
+  assert.equal(selected.mediaUrl, null);
+  assert.equal(selected.width, null);
+  assert.equal(selected.height, null);
+  assert.equal(diagnostic.width, 1024);
+  assert.equal(diagnostic.height, 743);
 });
