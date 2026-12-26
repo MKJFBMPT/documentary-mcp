@@ -510,7 +510,7 @@ async function searchLibraryOfCongress(
       };
     } else {
       const failure = result.reason instanceof Error
-        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string; attempts?: number }
+        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string; attempts?: number; httpStatus?: number | null; cacheHeaders?: Record<string, string | null> | null }
         : new Error(String(result.reason));
       const message = failure.message;
       failures.push(format.slug + ": " + message);
