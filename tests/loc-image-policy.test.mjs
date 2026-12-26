@@ -94,3 +94,32 @@ test("normalizes protocol-relative LOC CDN image URLs to HTTPS", () => {
   assert.equal(variants.length, 1);
   assert.equal(variants[0].url, "https://cdn.loc.gov/service/pnp/a_150px.jpg#h=150&w=100");
 });
+
+
+test("builds the canonical item detail URL from LOC id before a resource-style url", async () => {
+  const { buildLocItemDetailUrl } = await import("../src/loc-image-policy.js");
+  const result = buildLocItemDetailUrl({
+    id: "http://www.loc.gov/item/2005691073/",
+    url: "https://www.loc.gov/resource/ppmsca.09078/"
+  });
+  assert.equal(result, "https://www.loc.gov/item/2005691073/?fo=json&at=item%2Cresources");
+});
+
+test("does not use a resource page as an item detail endpoint", async () => {
+  const { buildLocItemDetailUrl } = await import("../src/loc-image-policy.js");
+  assert.equal(buildLocItemDetailUrl({
+    id: "https://www.loc.gov/resource/ppmsca.09078/",
+    url: "https://www.loc.gov/resource/ppmsca.09078/"
+  }), null);
+});
+
+test("describes why LOC image variants were not selected", async () => {
+  const { describeLocImageVariants } = await import("../src/loc-image-policy.js");
+  const variants = [
+    { url: "https://tile.loc.gov/service/pnp/a_150px.jpg", width: 100, height: 150 },
+    { url: "https://tile.loc.gov/service/pnp/a_v.jpg", width: 680, height: 1024 }
+  ];
+  const result = describeLocImageVariants(variants, variants[1].url);
+  assert.equal(result[0].decision, "rejected_small_preview");
+  assert.equal(result[1].decision, "selected_as_full_resolution");
+});

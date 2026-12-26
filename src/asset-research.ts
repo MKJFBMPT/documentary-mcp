@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { createOpenverseTokenProvider, createProviderCooldownGuard, providerHeaders } from "./asset-provider-client.js";
-import { collectLocImageVariants, selectLocImageVariants } from "./loc-image-policy.js";
+import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
@@ -495,6 +495,7 @@ async function searchLibraryOfCongress(
   }
 
   const candidates: AssetCandidateDraft[] = [];
+  const itemDiagnostics: Array<Record<string, unknown>> = [];
   let itemDetailLookups = 0;
   let itemDetailLookupFailures = 0;
 
@@ -502,6 +503,7 @@ async function searchLibraryOfCongress(
     for (const item of results) {
       const sourcePageUrl = safeLocUrl(item.url) ?? safeLocUrl(item.id);
       if (!sourcePageUrl) continue;
+      const itemDetailUrl = buildLocItemDetailUrl(item);
 
       // Search results can expose only a small preview. The item endpoint also
       // exposes resource file URLs and dimensions, so consult it before
@@ -509,17 +511,14 @@ async function searchLibraryOfCongress(
       const summaryVariants = collectLocImageVariants(item);
       let allImageVariants = summaryVariants;
       let imageVariants = selectLocImageVariants(allImageVariants);
-      let detailLookup = "not_needed";
-      if (!imageVariants.mediaUrl) {
+      let detailLookup = imageVariants.mediaUrl ? "not_needed_full_size_in_search_result" :
+        itemDetailUrl ? "not_started" : "no_item_endpoint";
+      let detailVariants: ReturnType<typeof collectLocImageVariants> = [];
+      if (!imageVariants.mediaUrl && itemDetailUrl) {
         itemDetailLookups += 1;
         try {
-          const detailUrl = new URL(sourcePageUrl);
-          detailUrl.searchParams.set("fo", "json");
-          // The item endpoint exposes item/resources; a /resource/ endpoint
-          // exposes page/resource/resources. Request both shapes explicitly.
-          detailUrl.searchParams.set("at", "page,resource,resources,item");
-          const details = await fetchJson(detailUrl, "Library of Congress item detail", 12000);
-          const detailVariants = collectLocImageVariants(details);
+          const details = await fetchJson(new URL(itemDetailUrl), "Library of Congress item detail", 12000);
+          detailVariants = collectLocImageVariants(details);
           allImageVariants = [...summaryVariants, ...detailVariants];
           imageVariants = selectLocImageVariants(allImageVariants);
           detailLookup = "success";
@@ -528,6 +527,22 @@ async function searchLibraryOfCongress(
           detailLookup = "failed";
         }
       }
+      const itemImageDiagnostics = {
+        itemId: String(item.id ?? item.url ?? sourcePageUrl),
+        title: cleanText(item.title) ?? "Untitled Library of Congress item",
+        sourcePageUrl,
+        detailUrl: itemDetailUrl,
+        detailLookup,
+        searchResultImageLinks: describeLocImageVariants(summaryVariants),
+        itemDetailImageLinks: describeLocImageVariants(detailVariants, imageVariants.mediaUrl),
+        selectedMediaUrl: imageVariants.mediaUrl,
+        selectionResult: imageVariants.mediaUrl
+          ? "full_resolution_image_found"
+          : allImageVariants.length
+            ? "only_preview_or_unknown_size_images_found"
+            : "no_usable_image_file_link_found"
+      };
+      itemDiagnostics.push(itemImageDiagnostics);
 
       const thumbnailUrl = format.type === "video"
         ? (imageVariants.mediaUrl ?? imageVariants.thumbnailUrl)
@@ -574,6 +589,7 @@ async function searchLibraryOfCongress(
           accessRestricted: Boolean(item.access_restricted),
           resourceCount: Array.isArray(item.resources) ? item.resources.length : null,
           imageVariantCount: allImageVariants.length,
+          imageLookup: itemImageDiagnostics,
           detailLookup
         }
       });
@@ -592,6 +608,7 @@ async function searchLibraryOfCongress(
       candidatesWithMediaUrl: candidates.filter((candidate) => Boolean(candidate.mediaUrl)).length,
       itemDetailLookups,
       itemDetailLookupFailures,
+      items: itemDiagnostics,
       candidatesWithoutFullResolutionMedia: candidates.filter((candidate) =>
         candidate.assetType === "image" && !candidate.mediaUrl
       ).length,

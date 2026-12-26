@@ -15,8 +15,7 @@ function canonicalLocImageUrl(value) {
     const url = new URL(candidate);
     if (
       url.protocol !== "https:" ||
-      !LOC_IMAGE_HOSTS.has(url.hostname.toLowerCase()) ||
-      !IMAGE_FILE_EXTENSION.test(url.pathname)
+      !LOC_IMAGE_HOSTS.has(url.hostname.toLowerCase())
     ) {
       return null;
     }
@@ -154,4 +153,57 @@ export function selectLocImageVariants(input) {
     width: selected.width,
     height: selected.height
   };
+}
+
+
+export function buildLocItemDetailUrl(record) {
+  if (!record || typeof record !== "object") return null;
+  // LOC search-result "id" is the canonical item endpoint. "url" can point
+  // at a resource/page view, so prefer id and only fall back to an item URL.
+  const values = [record.id, record.url];
+  for (const value of values) {
+    if (typeof value !== "string" || !value.trim()) continue;
+    try {
+      const url = new URL(value.trim().startsWith("//") ? "https:" + value.trim() : value);
+      const host = url.hostname.toLowerCase();
+      if (
+        (url.protocol === "https:" || url.protocol === "http:") &&
+        (host === "loc.gov" || host.endsWith(".loc.gov")) &&
+        url.pathname.startsWith("/item/")
+      ) {
+        url.protocol = "https:";
+        url.search = "";
+        url.hash = "";
+        url.searchParams.set("fo", "json");
+        url.searchParams.set("at", "item,resources");
+        return url.toString();
+      }
+    } catch {
+      // Ignore malformed or non-LOC identifiers and try the next field.
+    }
+  }
+  return null;
+}
+
+export function describeLocImageVariants(variants, selectedMediaUrl = null) {
+  return (Array.isArray(variants) ? variants : []).map((variant) => {
+    const url = variant.url;
+    const width = positiveDimension(variant.width);
+    const height = positiveDimension(variant.height);
+    const isSmall = (width !== null && width <= 150) || (height !== null && height <= 150) ||
+      new URL(url).pathname.toLowerCase().includes("_150px.");
+    const isFullResolution = Math.max(width ?? 0, height ?? 0) >= 600 && !isSmall;
+    return {
+      url,
+      width,
+      height,
+      decision: url === selectedMediaUrl
+        ? "selected_as_full_resolution"
+        : isSmall
+          ? "rejected_small_preview"
+          : isFullResolution
+            ? "not_selected_other_full_resolution_variant"
+            : "not_selected_dimensions_unknown_or_too_small"
+    };
+  });
 }
