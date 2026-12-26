@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { createOpenverseTokenProvider, createProviderCooldownGuard, providerHeaders } from "./asset-provider-client.js";
-import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, selectLocImageVariants } from "./loc-image-policy.js";
+import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, locPreviewThumbnailUrl, selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
@@ -413,10 +413,32 @@ async function searchLibraryOfCongress(
     // Two bounded attempts fit within common MCP client deadlines while
     // allowing a transient LOC timeout/network failure to recover.
     const timeoutMs = 12000;
+    const cacheHeadersFor = (headers: Headers) => ({
+      age: headers.get("age"),
+      cacheControl: headers.get("cache-control"),
+      etag: headers.get("etag"),
+      lastModified: headers.get("last-modified"),
+      via: headers.get("via"),
+      xCache: headers.get("x-cache")
+    });
     let lastError: unknown = null;
+    let lastHttpStatus: number | null = null;
+    let lastCacheHeaders: ReturnType<typeof cacheHeadersFor> | null = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const attemptStartedAt = Date.now();
       try {
-        const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
+        const response = await fetch(url, {
+          headers: providerHeaders(),
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        lastHttpStatus = response.status;
+        lastCacheHeaders = cacheHeadersFor(response.headers);
+        if (!response.ok) {
+          const body = await response.text().catch(() => "");
+          throw new Error("Library of Congress " + format.slug + " returned HTTP " +
+            response.status + (body ? ": " + body.slice(0, 160) : ""));
+        }
+        const data = await response.json() as Record<string, any>;
         if (!Array.isArray(data.results)) {
           throw new Error("Library of Congress " + format.slug + " response had no results array.");
         }
@@ -424,8 +446,11 @@ async function searchLibraryOfCongress(
           format,
           results: data.results as Array<Record<string, any>>,
           elapsedMs: Date.now() - startedAt,
+          attemptDurationMs: Date.now() - attemptStartedAt,
           timeoutMs,
-          attempts: attempt
+          attempts: attempt,
+          httpStatus: response.status,
+          cacheHeaders: lastCacheHeaders
         };
       } catch (cause) {
         lastError = cause;
@@ -439,12 +464,16 @@ async function searchLibraryOfCongress(
       failureType?: string;
       endpoint?: string;
       attempts?: number;
+      httpStatus?: number | null;
+      cacheHeaders?: ReturnType<typeof cacheHeadersFor> | null;
     };
     error.elapsedMs = Date.now() - startedAt;
     error.timeoutMs = timeoutMs;
     error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
     error.endpoint = url.toString();
     error.attempts = 2;
+    error.httpStatus = lastHttpStatus;
+    error.cacheHeaders = lastCacheHeaders;
     throw error;
   }));
 
@@ -454,6 +483,8 @@ async function searchLibraryOfCongress(
     elapsedMs: number;
     timeoutMs: number;
     attempts: number;
+    httpStatus: number;
+    cacheHeaders: { age: string | null; cacheControl: string | null; etag: string | null; lastModified: string | null; via: string | null; xCache: string | null };
   }> = [];
   const formatDiagnostics: Record<string, unknown> = {};
   const failures: string[] = [];
@@ -473,11 +504,13 @@ async function searchLibraryOfCongress(
         ...imageUrlCounts,
         elapsedMs: result.value.elapsedMs,
         timeoutMs: result.value.timeoutMs,
-        attempts: result.value.attempts
+        attempts: result.value.attempts,
+        httpStatus: result.value.httpStatus,
+        cacheHeaders: result.value.cacheHeaders
       };
     } else {
       const failure = result.reason instanceof Error
-        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string; attempts?: number }
+        ? result.reason as Error & { elapsedMs?: number; timeoutMs?: number; failureType?: string; endpoint?: string; attempts?: number; httpStatus?: number | null; cacheHeaders?: Record<string, string | null> | null }
         : new Error(String(result.reason));
       const message = failure.message;
       failures.push(format.slug + ": " + message);
@@ -487,6 +520,8 @@ async function searchLibraryOfCongress(
         elapsedMs: failure.elapsedMs ?? null,
         timeoutMs: failure.timeoutMs ?? null,
         attempts: failure.attempts ?? 1,
+        httpStatus: failure.httpStatus ?? null,
+        cacheHeaders: failure.cacheHeaders ?? null,
         endpoint: failure.endpoint ?? null,
         error: message.slice(0, 300)
       };
@@ -513,13 +548,38 @@ async function searchLibraryOfCongress(
       .filter((entry): entry is { item: Record<string, any>; url: string } => Boolean(entry.url))
   );
   const detailResults = await Promise.all(detailTargets.map(async ({ item, url }) => {
+    const startedAt = Date.now();
     try {
-      const details = await fetchJson(new URL(url), "Library of Congress item detail", 8000);
-      return [item, { status: "success" as const, variants: collectLocImageVariants(details) }] as const;
+      const response = await fetch(new URL(url), {
+        headers: providerHeaders(),
+        signal: AbortSignal.timeout(8000)
+      });
+      const cacheHeaders = {
+        age: response.headers.get("age"),
+        cacheControl: response.headers.get("cache-control"),
+        etag: response.headers.get("etag"),
+        lastModified: response.headers.get("last-modified"),
+        via: response.headers.get("via"),
+        xCache: response.headers.get("x-cache")
+      };
+      if (!response.ok) {
+        const body = await response.text().catch(() => "");
+        return [item, {
+          status: "failed" as const, variants: [], httpStatus: response.status,
+          durationMs: Date.now() - startedAt, cacheHeaders,
+          error: ("Library of Congress item detail returned HTTP " + response.status +
+            (body ? ": " + body.slice(0, 160) : "")).slice(0, 300)
+        }] as const;
+      }
+      const details = await response.json() as Record<string, any>;
+      return [item, {
+        status: "success" as const, variants: collectLocImageVariants(details),
+        httpStatus: response.status, durationMs: Date.now() - startedAt, cacheHeaders
+      }] as const;
     } catch (error) {
       return [item, {
-        status: "failed" as const,
-        variants: [],
+        status: "failed" as const, variants: [], httpStatus: null,
+        durationMs: Date.now() - startedAt, cacheHeaders: null,
         error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
       }] as const;
     }
@@ -549,6 +609,10 @@ async function searchLibraryOfCongress(
         sourcePageUrl,
         detailUrl: itemDetailUrl,
         detailLookup,
+        detailLookupHttpStatus: detailResult?.httpStatus ?? null,
+        detailLookupDurationMs: detailResult?.durationMs ?? null,
+        detailLookupCacheHeaders: detailResult?.cacheHeaders ?? null,
+        detailLookupError: detailResult?.error ?? null,
         searchResultImageLinks: describeLocImageVariants(summaryVariants, summaryVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
         itemDetailImageLinks: describeLocImageVariants(detailVariants, detailVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
         selectedMediaUrl: imageVariants.mediaUrl,
@@ -566,7 +630,7 @@ async function searchLibraryOfCongress(
 
       const thumbnailUrl = format.type === "video"
         ? (imageVariants.mediaUrl ?? imageVariants.thumbnailUrl)
-        : imageVariants.thumbnailUrl;
+        : locPreviewThumbnailUrl(imageVariants.thumbnailUrl) ?? imageVariants.thumbnailUrl;
       const mediaUrl = format.type === "image" ? imageVariants.mediaUrl : null;
       const dimensions = mediaUrl
         ? { width: imageVariants.width, height: imageVariants.height }
