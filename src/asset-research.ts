@@ -413,10 +413,32 @@ async function searchLibraryOfCongress(
     // Two bounded attempts fit within common MCP client deadlines while
     // allowing a transient LOC timeout/network failure to recover.
     const timeoutMs = 12000;
+    const cacheHeadersFor = (headers: Headers) => ({
+      age: headers.get("age"),
+      cacheControl: headers.get("cache-control"),
+      etag: headers.get("etag"),
+      lastModified: headers.get("last-modified"),
+      via: headers.get("via"),
+      xCache: headers.get("x-cache")
+    });
     let lastError: unknown = null;
+    let lastHttpStatus: number | null = null;
+    let lastCacheHeaders: ReturnType<typeof cacheHeadersFor> | null = null;
     for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const attemptStartedAt = Date.now();
       try {
-        const data = await fetchJson(url, "Library of Congress " + format.slug, timeoutMs);
+        const response = await fetch(url, {
+          headers: providerHeaders(),
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        lastHttpStatus = response.status;
+        lastCacheHeaders = cacheHeadersFor(response.headers);
+        if (!response.ok) {
+          const body = await response.text().catch(() => "");
+          throw new Error("Library of Congress " + format.slug + " returned HTTP " +
+            response.status + (body ? ": " + body.slice(0, 160) : ""));
+        }
+        const data = await response.json() as Record<string, any>;
         if (!Array.isArray(data.results)) {
           throw new Error("Library of Congress " + format.slug + " response had no results array.");
         }
@@ -424,8 +446,11 @@ async function searchLibraryOfCongress(
           format,
           results: data.results as Array<Record<string, any>>,
           elapsedMs: Date.now() - startedAt,
+          attemptDurationMs: Date.now() - attemptStartedAt,
           timeoutMs,
-          attempts: attempt
+          attempts: attempt,
+          httpStatus: response.status,
+          cacheHeaders: lastCacheHeaders
         };
       } catch (cause) {
         lastError = cause;
@@ -439,12 +464,16 @@ async function searchLibraryOfCongress(
       failureType?: string;
       endpoint?: string;
       attempts?: number;
+      httpStatus?: number | null;
+      cacheHeaders?: ReturnType<typeof cacheHeadersFor> | null;
     };
     error.elapsedMs = Date.now() - startedAt;
     error.timeoutMs = timeoutMs;
     error.failureType = /timed out|abort/i.test(message) ? "timeout" : "request_error";
     error.endpoint = url.toString();
     error.attempts = 2;
+    error.httpStatus = lastHttpStatus;
+    error.cacheHeaders = lastCacheHeaders;
     throw error;
   }));
 
@@ -454,6 +483,8 @@ async function searchLibraryOfCongress(
     elapsedMs: number;
     timeoutMs: number;
     attempts: number;
+    httpStatus: number;
+    cacheHeaders: { age: string | null; cacheControl: string | null; etag: string | null; lastModified: string | null; via: string | null; xCache: string | null };
   }> = [];
   const formatDiagnostics: Record<string, unknown> = {};
   const failures: string[] = [];
@@ -473,7 +504,9 @@ async function searchLibraryOfCongress(
         ...imageUrlCounts,
         elapsedMs: result.value.elapsedMs,
         timeoutMs: result.value.timeoutMs,
-        attempts: result.value.attempts
+        attempts: result.value.attempts,
+        httpStatus: result.value.httpStatus,
+        cacheHeaders: result.value.cacheHeaders
       };
     } else {
       const failure = result.reason instanceof Error
@@ -487,6 +520,8 @@ async function searchLibraryOfCongress(
         elapsedMs: failure.elapsedMs ?? null,
         timeoutMs: failure.timeoutMs ?? null,
         attempts: failure.attempts ?? 1,
+        httpStatus: failure.httpStatus ?? null,
+        cacheHeaders: failure.cacheHeaders ?? null,
         endpoint: failure.endpoint ?? null,
         error: message.slice(0, 300)
       };
