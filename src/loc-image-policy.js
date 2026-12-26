@@ -99,8 +99,8 @@ export function locPreviewThumbnailUrl(value) {
   // LOC P&P filenames commonly end in "v.jpg" (without an underscore),
   // while some derivatives use "_v.jpg". Only rewrite service/pnp image paths.
   // Preserve URL query/hash metadata when selecting the lightweight derivative.
-  if (/\\/service\\/pnp\\/[^/]*_?v\\.jpg$/i.test(url.pathname)) {
-    url.pathname = url.pathname.replace(/_?v\\.jpg$/i, "_150px.jpg");
+  if (/\/service\/pnp\/[^/]*_?v\.jpg$/i.test(url.pathname)) {
+    url.pathname = url.pathname.replace(/_?v\.jpg$/i, "_150px.jpg");
     return url.toString();
   }
   if (/_150px\./i.test(url.pathname)) return url.toString();
