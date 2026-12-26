@@ -496,8 +496,25 @@ async function searchLibraryOfCongress(
 
   const candidates: AssetCandidateDraft[] = [];
   const itemDiagnostics: Array<Record<string, unknown>> = [];
-  let itemDetailLookups = 0;
-  let itemDetailLookupFailures = 0;
+  const detailTargets = successfulBatches.flatMap(({ results }) =>
+    results.map((item) => ({ item, url: buildLocItemDetailUrl(item) }))
+      .filter((entry): entry is { item: Record<string, any>; url: string } => Boolean(entry.url))
+  );
+  const detailResults = await Promise.all(detailTargets.map(async ({ item, url }) => {
+    try {
+      const details = await fetchJson(new URL(url), "Library of Congress item detail", 8000);
+      return [item, { status: "success" as const, variants: collectLocImageVariants(details) }] as const;
+    } catch (error) {
+      return [item, {
+        status: "failed" as const,
+        variants: [],
+        error: error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300)
+      }] as const;
+    }
+  }));
+  const detailResultByItem = new Map(detailResults);
+  const itemDetailLookups = detailTargets.length;
+  const itemDetailLookupFailures = detailResults.filter(([, result]) => result.status === "failed").length;
 
   for (const { format, results } of successfulBatches) {
     for (const item of results) {
@@ -509,32 +526,19 @@ async function searchLibraryOfCongress(
       // exposes resource file URLs and dimensions, so consult it before
       // treating a low-resolution preview as the downloadable media source.
       const summaryVariants = collectLocImageVariants(item);
-      let allImageVariants = summaryVariants;
-      let imageVariants = selectLocImageVariants(allImageVariants);
-      let detailLookup = imageVariants.mediaUrl ? "not_needed_full_size_in_search_result" :
-        itemDetailUrl ? "not_started" : "no_item_endpoint";
-      let detailVariants: ReturnType<typeof collectLocImageVariants> = [];
-      if (!imageVariants.mediaUrl && itemDetailUrl) {
-        itemDetailLookups += 1;
-        try {
-          const details = await fetchJson(new URL(itemDetailUrl), "Library of Congress item detail", 12000);
-          detailVariants = collectLocImageVariants(details);
-          allImageVariants = [...summaryVariants, ...detailVariants];
-          imageVariants = selectLocImageVariants(allImageVariants);
-          detailLookup = "success";
-        } catch {
-          itemDetailLookupFailures += 1;
-          detailLookup = "failed";
-        }
-      }
+      const detailResult = detailResultByItem.get(item);
+      const detailVariants: ReturnType<typeof collectLocImageVariants> = detailResult?.variants ?? [];
+      const allImageVariants = [...summaryVariants, ...detailVariants];
+      const imageVariants = selectLocImageVariants(allImageVariants);
+      const detailLookup = detailResult?.status ?? (itemDetailUrl ? "not_started" : "no_item_endpoint");
       const itemImageDiagnostics = {
         itemId: String(item.id ?? item.url ?? sourcePageUrl),
         title: cleanText(item.title) ?? "Untitled Library of Congress item",
         sourcePageUrl,
         detailUrl: itemDetailUrl,
         detailLookup,
-        searchResultImageLinks: describeLocImageVariants(summaryVariants),
-        itemDetailImageLinks: describeLocImageVariants(detailVariants, imageVariants.mediaUrl),
+        searchResultImageLinks: describeLocImageVariants(summaryVariants, summaryVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
+        itemDetailImageLinks: describeLocImageVariants(detailVariants, detailVariants.some((entry) => entry.url === imageVariants.mediaUrl) ? imageVariants.mediaUrl : null),
         selectedMediaUrl: imageVariants.mediaUrl,
         selectionResult: imageVariants.mediaUrl
           ? "full_resolution_image_found"
@@ -543,6 +547,10 @@ async function searchLibraryOfCongress(
             : "no_usable_image_file_link_found"
       };
       itemDiagnostics.push(itemImageDiagnostics);
+
+      // Do not surface collection/landing pages as image candidates when no
+      // usable image file exists, but retain their diagnostics for audit.
+      if (format.type === "image" && !imageVariants.thumbnailUrl && !imageVariants.mediaUrl) continue;
 
       const thumbnailUrl = format.type === "video"
         ? (imageVariants.mediaUrl ?? imageVariants.thumbnailUrl)
