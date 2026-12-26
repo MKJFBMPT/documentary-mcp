@@ -142,3 +142,11 @@ test("describes why LOC image variants were not selected", async () => {
   assert.equal(result[0].decision, "rejected_small_preview");
   assert.equal(result[1].decision, "selected_as_full_resolution");
 });
+
+test("maps LOC v.jpg service derivative to lightweight 150px preview", async () => {
+  const { locPreviewThumbnailUrl } = await import("../src/loc-image-policy.js");
+  assert.equal(
+    locPreviewThumbnailUrl("https://tile.loc.gov/service/pnp/example_v.jpg#h=1024&w=680"),
+    "https://tile.loc.gov/service/pnp/example_150px.jpg#h=1024&w=680"
+  );
+});
