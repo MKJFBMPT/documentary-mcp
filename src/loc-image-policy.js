@@ -15,8 +15,7 @@ function canonicalLocImageUrl(value) {
     const url = new URL(candidate);
     if (
       url.protocol !== "https:" ||
-      !LOC_IMAGE_HOSTS.has(url.hostname.toLowerCase()) ||
-        url.pathname.startsWith("/item/")
+      !LOC_IMAGE_HOSTS.has(url.hostname.toLowerCase())
     ) {
       return null;
     }
