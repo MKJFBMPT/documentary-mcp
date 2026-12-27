@@ -1049,7 +1049,7 @@ function createServer() {
           return textResult({ ok: false, error: "batch_id_conflict", batchId: id });
         }
         const priorItems = await env.DB.prepare(
-          "SELECT candidate_id, status FROM asset_acquisition_batch_items WHERE batch_id = ? ORDER BY position"
+          "SELECT candidate_id, position, status, acquisition_id, result_json, started_at, finished_at FROM asset_acquisition_batch_items WHERE batch_id = ? ORDER BY position"
         ).bind(id).all<Record<string, unknown>>();
         if (priorItems.results.length !== candidateIds.length ||
             priorItems.results.some((item, index) => item.candidate_id !== candidateIds[index])) {
@@ -1057,7 +1057,15 @@ function createServer() {
         }
         if (["completed", "partial", "failed"].includes(String(batch.status))) {
           const summary = summarizeAssetAcquisitionBatch(priorItems.results);
-          return textResult({ ok: true, batchId: id, jobId, status: batch.status, resumed: false, summary, items: priorItems.results });
+          return textResult({
+            ok: true, batchId: id, jobId, status: batch.status, resumed: false, summary,
+            items: priorItems.results.map((item) => ({
+              candidateId: item.candidate_id, position: item.position, status: item.status,
+              acquisitionId: item.acquisition_id,
+              result: typeof item.result_json === "string" ? JSON.parse(item.result_json) : null,
+              startedAt: item.started_at, finishedAt: item.finished_at
+            }))
+          });
         }
         const stale = isAssetAcquisitionBatchStale(batch.updated_at);
         if (batch.status === "running" && !stale) {
