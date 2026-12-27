@@ -53,7 +53,7 @@ test("batch acquisition requires a caller-provided idempotency UUID and processe
   const h = s.slice(i, n < 0 ? s.length : n);
   assert.match(h, /batchId: z\.string\(\)\.uuid\(\)/);
   assert.match(h, /await acquireSingleAssetCandidate\(/);
-  assert.match(h, /for \(const item of items\)/);
+  assert.match(h, /for \(const item of items\.results\)/);
   assert.doesNotMatch(h, /Promise\.all\s*\(/);
 });
 test("batch status tool is read-only", async () => {
