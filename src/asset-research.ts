@@ -428,10 +428,32 @@ async function searchLibraryOfCongress(
     for (let attempt = 1; attempt <= 2; attempt += 1) {
       const attemptStartedAt = Date.now();
       try {
-        const response = await fetch(url, {
-          headers: providerHeaders(),
-          signal: AbortSignal.timeout(timeoutMs)
-        });
+        const requestStartedAt = Date.now();
+        let response: Response;
+        try {
+          response = await fetch(url, {
+            headers: providerHeaders(),
+            signal: AbortSignal.timeout(timeoutMs)
+          });
+          console.log(JSON.stringify({
+            event: "loc_upstream_headers",
+            stage: "search",
+            endpoint: "/" + format.slug + "/",
+            attempt,
+            msToHeaders: Date.now() - requestStartedAt,
+            httpStatus: response.status
+          }));
+        } catch (error) {
+          console.log(JSON.stringify({
+            event: "loc_upstream_failure",
+            stage: "search",
+            endpoint: "/" + format.slug + "/",
+            attempt,
+            msToFailure: Date.now() - requestStartedAt,
+            error: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240)
+          }));
+          throw error;
+        }
         lastHttpStatus = response.status;
         lastCacheHeaders = cacheHeadersFor(response.headers);
         if (!response.ok) {
@@ -440,6 +462,15 @@ async function searchLibraryOfCongress(
             response.status + (body ? ": " + body.slice(0, 160) : ""));
         }
         const data = await response.json() as Record<string, any>;
+        console.log(JSON.stringify({
+          event: "loc_upstream_complete",
+          stage: "search",
+          endpoint: "/" + format.slug + "/",
+          attempt,
+          msTotal: Date.now() - requestStartedAt,
+          httpStatus: response.status,
+          resultCount: Array.isArray(data.results) ? data.results.length : null
+        }));
         if (!Array.isArray(data.results)) {
           throw new Error("Library of Congress " + format.slug + " response had no results array.");
         }
@@ -553,10 +584,36 @@ async function searchLibraryOfCongress(
     let attempts = 0;
     try {
       const fetched = await fetchWithRetry(
-        () => fetch(new URL(url), {
-          headers: providerHeaders(),
-          signal: AbortSignal.timeout(8000)
-        }),
+        async (attempt) => {
+          const requestStartedAt = Date.now();
+          try {
+            const response = await fetch(new URL(url), {
+              headers: providerHeaders(),
+              signal: AbortSignal.timeout(8000)
+            });
+            console.log(JSON.stringify({
+              event: "loc_upstream_headers",
+              stage: "item_detail",
+              endpoint: new URL(url).pathname,
+              itemId: String(item.id ?? ""),
+              attempt,
+              msToHeaders: Date.now() - requestStartedAt,
+              httpStatus: response.status
+            }));
+            return response;
+          } catch (error) {
+            console.log(JSON.stringify({
+              event: "loc_upstream_failure",
+              stage: "item_detail",
+              endpoint: new URL(url).pathname,
+              itemId: String(item.id ?? ""),
+              attempt,
+              msToFailure: Date.now() - requestStartedAt,
+              error: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240)
+            }));
+            throw error;
+          }
+        },
         { maxAttempts: 2, retryDelayMs: 250 }
       );
       const response = fetched.response;
@@ -579,11 +636,30 @@ async function searchLibraryOfCongress(
         }] as const;
       }
       const details = await response.json() as Record<string, any>;
+      console.log(JSON.stringify({
+        event: "loc_upstream_complete",
+        stage: "item_detail",
+        endpoint: new URL(url).pathname,
+        itemId: String(item.id ?? ""),
+        attempt: fetched.attempts,
+        msTotal: Date.now() - startedAt,
+        httpStatus: response.status
+      }));
       return [item, {
         status: "success" as const, variants: collectLocImageVariants(details),
         httpStatus: response.status, durationMs: Date.now() - startedAt, attempts, cacheHeaders
       }] as const;
     } catch (error) {
+      console.log(JSON.stringify({
+        event: "loc_upstream_complete",
+        stage: "item_detail",
+        endpoint: new URL(url).pathname,
+        itemId: String(item.id ?? ""),
+        attempt: attempts || 2,
+        msTotal: Date.now() - startedAt,
+        httpStatus: null,
+        error: error instanceof Error ? error.message.slice(0, 240) : String(error).slice(0, 240)
+      }));
       return [item, {
         status: "failed" as const, variants: [], httpStatus: null,
         durationMs: Date.now() - startedAt, attempts: attempts || 2, cacheHeaders: null,
