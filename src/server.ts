@@ -1025,7 +1025,7 @@ function createServer() {
   server.registerTool(
     "acquire_asset_batch",
     {
-      description: "Acquire up to five visually approved candidates sequentially into private R2. Each item independently reuses the single-asset rights, URL, MIME, size, idempotency and storage-verification gates. Batch progress is durable; repeat the same batchId after an interrupted run to resume queued items. This tool performs real media downloads and writes to private R2.",
+      description: "Acquire up to five visually approved candidates sequentially into private R2. Each item independently reuses the single-asset rights, URL, MIME, size, idempotency and storage-verification gates. Requires a caller-generated batchId UUID for idempotency and recovery. Batch progress is durable; repeat the same batchId after an interrupted run to resume queued items. This tool performs real media downloads and writes to private R2.",
       inputSchema: {
         jobId: z.string().uuid(),
         candidateIds: z.array(z.string().uuid()).min(1).max(MAX_BATCH_CANDIDATES)
@@ -1124,7 +1124,7 @@ function createServer() {
 
         const itemStatus = result.alreadyStored === true ? "already_stored" :
           result.status === "stored" ? "stored" :
-          result.status === "blocked" ? "blocked" :
+          result.status === "blocked" || typeof result.error === "string" ? "blocked" :
           result.status === "in_progress" ? "in_progress" : "failed";
         const finishedAt = new Date().toISOString();
         await env.DB.prepare(
