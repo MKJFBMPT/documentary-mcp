@@ -1,5 +1,5 @@
 export type AcquisitionProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
-import { matchesMediaSignature, validateAllowedMediaUrl } from "./asset-acquisition-policy.js";
+import { matchesMediaSignature, validateAllowedMediaUrl, SUPPORTED_IMAGE_MIME_TYPES, SUPPORTED_VIDEO_MIME_TYPES } from "./asset-acquisition-policy.js";
 
 export class AssetAcquisitionError extends Error {
   readonly code: string;
@@ -13,19 +13,8 @@ export class AssetAcquisitionError extends Error {
   }
 }
 
-const IMAGE_MIME_TYPES = new Set([
-  "image/jpeg",
-  "image/png",
-  "image/gif",
-  "image/webp",
-  "image/tiff",
-  "image/jp2"
-]);
-
-const VIDEO_MIME_TYPES = new Set([
-  "video/mp4",
-  "video/webm"
-]);
+const IMAGE_MIME_TYPES = new Set(SUPPORTED_IMAGE_MIME_TYPES);
+const VIDEO_MIME_TYPES = new Set(SUPPORTED_VIDEO_MIME_TYPES);
 
 function normalizeAllowedUrl(provider: AcquisitionProvider, rawUrl: string): URL {
   const validation = validateAllowedMediaUrl(provider, rawUrl);

@@ -3,6 +3,18 @@
  * No network requests or storage writes happen in this module.
  */
 
+export const SUPPORTED_IMAGE_MIME_TYPES = Object.freeze(["image/jpeg","image/png","image/gif","image/webp","image/tiff","image/jp2"]);
+export const SUPPORTED_VIDEO_MIME_TYPES = Object.freeze(["video/mp4","video/webm"]);
+export function getMaxAcquisitionBytes(assetType) {
+  if (assetType === "image") return 25 * 1024 * 1024;
+  if (assetType === "video") return 100 * 1024 * 1024;
+  return null;
+}
+export function isSupportedAcquisitionMimeType(assetType,mimeType) {
+  const normalized=typeof mimeType==="string"?mimeType.split(";")[0].trim().toLowerCase():"";
+  return (assetType==="image"&&SUPPORTED_IMAGE_MIME_TYPES.includes(normalized))||
+    (assetType==="video"&&SUPPORTED_VIDEO_MIME_TYPES.includes(normalized));
+}
 function isIpLiteral(hostname) {
   const value = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   return value.includes(":") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value);
