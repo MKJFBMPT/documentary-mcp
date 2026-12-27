@@ -513,7 +513,7 @@ function createServer() {
         const mediaUrl=typeof row.media_url==="string"?row.media_url:null;
         const reviewId=typeof row.active_rights_review_id==="string"?row.active_rights_review_id:null;
         const acquisition=await env.DB.prepare(
-          "SELECT id,status,object_key,byte_count,content_type,updated_at,failure_code FROM asset_acquisitions WHERE candidate_id=? AND job_id=? AND media_url_snapshot IS ? AND rights_review_id IS ? ORDER BY created_at DESC LIMIT 1"
+          "SELECT id,status,object_key,byte_count,content_type,updated_at,failure_code FROM asset_acquisitions WHERE candidate_id=? AND job_id=? AND media_url_snapshot IS ? AND rights_review_id IS ? ORDER BY CASE WHEN status IN ('requested','fetching','validating','stored') THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
         ).bind(candidateId,jobId,mediaUrl,reviewId).first<Record<string,unknown>>();
         let storedObjectCheck:{size:number;contentType:string|null}|null|{error:true}|undefined;
         if(acquisition?.status==="stored"){
