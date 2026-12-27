@@ -4,6 +4,8 @@ import { createMcpHandler } from "agents/mcp/server";
 import { z } from "zod";
 import { discoverAssetCandidates, type AssetProvider, type AssetMediaType } from "./asset-research";
 import { AssetAcquisitionError, prepareCandidateMediaStream } from "./asset-acquisition";
+import { evaluateAssetAcquisitionPreflight } from "./asset-acquisition-preflight.js";
+import { getMaxAcquisitionBytes } from "./asset-acquisition-policy.js";
 import { evaluateAcquisitionRightsGate, hasRightsMetadataChanged, type AcquisitionGateFailure } from "./asset-rights-policy.js";
 import { fetchWithRetry } from "./retry-fetch.js";
 
@@ -478,6 +480,60 @@ function createServer() {
   );
 
   server.registerTool(
+    "preflight_asset_acquisition",
+    {
+      description: "Read-only preflight for up to 20 candidates. Checks human visual/rights approval, intended use, provider URL allowlist, MIME and known size limits, and prior acquisition state. No provider media fetch or D1/R2 writes; R2 head() may be used only to verify an already-stored object. READY is not a guarantee: upstream MIME, signature and streaming size are checked again during acquisition.",
+      inputSchema: {
+        jobId: z.string().uuid(),
+        candidateIds: z.array(z.string().uuid()).min(1).max(20).refine((ids) => new Set(ids).size === ids.length, "Candidate IDs must be unique."),
+        intendedUse: z.enum(["commercial_video", "noncommercial_video"])
+      }
+    },
+    async ({ jobId, candidateIds, intendedUse }) => {
+      const job = await env.DB.prepare("SELECT id FROM jobs WHERE id = ?").bind(jobId).first<{id:string}>();
+      if (!job) return textResult({
+        ok:false, jobId, error:"Job not found.",
+        summary:{requested:candidateIds.length,ready:0,blocked:candidateIds.length,alreadyStored:0},
+        candidates:candidateIds.map(candidateId=>({candidateId,status:"BLOCKED",blockers:[{code:"job_not_found",message:"Job not found."}],warnings:[]}))
+      });
+      const placeholders=candidateIds.map(()=>"?").join(",");
+      const rows=await env.DB.prepare(
+        "SELECT c.id,c.provider,c.title,c.asset_type,c.media_url,c.mime_type,c.file_size_bytes,c.review_status,c.rights_status,c.source_page_url,c.creator,c.license_name,c.license_url,c.rights_statement,c.attribution_text,rr.id AS active_rights_review_id,rr.outcome AS active_review_outcome,rr.intended_use AS active_review_intended_use,rr.user_confirmed AS active_review_user_confirmed,rr.source_page_url_snapshot AS active_source_page_url_snapshot,rr.license_name_snapshot AS active_license_name_snapshot,rr.license_url_snapshot AS active_license_url_snapshot,rr.rights_statement_snapshot AS active_rights_statement_snapshot,rr.creator_snapshot AS active_creator_snapshot,rr.attribution_snapshot AS active_attribution_snapshot FROM asset_candidates c LEFT JOIN asset_rights_reviews rr ON rr.candidate_id=c.id AND rr.job_id=c.job_id AND rr.superseded_at IS NULL WHERE c.job_id=? AND c.id IN ("+placeholders+")"
+      ).bind(jobId,...candidateIds).all<Record<string,unknown>>();
+      const byId=new Map<string,Record<string,unknown>>(rows.results.map(row=>[String(row.id),row] as const));
+      const candidates=await Promise.all(candidateIds.map(async candidateId=>{
+        const row=byId.get(candidateId);
+        if(!row)return {candidateId,status:"BLOCKED",blockers:[{code:"candidate_not_found",message:"Candidate not found for this job."}],warnings:[]};
+        const activeReview=typeof row.active_rights_review_id==="string"?{
+          id:row.active_rights_review_id,outcome:row.active_review_outcome,intended_use:row.active_review_intended_use,user_confirmed:row.active_review_user_confirmed,
+          source_page_url_snapshot:row.active_source_page_url_snapshot,license_name_snapshot:row.active_license_name_snapshot,
+          license_url_snapshot:row.active_license_url_snapshot,rights_statement_snapshot:row.active_rights_statement_snapshot,
+          creator_snapshot:row.active_creator_snapshot,attribution_snapshot:row.active_attribution_snapshot
+        }:null;
+        const mediaUrl=typeof row.media_url==="string"?row.media_url:null;
+        const reviewId=typeof row.active_rights_review_id==="string"?row.active_rights_review_id:null;
+        const acquisition=await env.DB.prepare(
+          "SELECT id,status,object_key,byte_count,content_type,updated_at,failure_code FROM asset_acquisitions WHERE candidate_id=? AND job_id=? AND media_url_snapshot IS ? AND rights_review_id IS ? ORDER BY CASE WHEN status IN ('requested','fetching','validating','stored') THEN 0 ELSE 1 END, created_at DESC LIMIT 1"
+        ).bind(candidateId,jobId,mediaUrl,reviewId).first<Record<string,unknown>>();
+        let storedObjectCheck:{size:number;contentType:string|null}|null|{error:true}|undefined;
+        if(acquisition?.status==="stored"){
+          try {const object=await env.ASSETS.head(String(acquisition.object_key));storedObjectCheck=object?{size:object.size,contentType:object.httpMetadata?.contentType??null}:null;}
+          catch {storedObjectCheck={error:true};}
+        }
+        const evaluation=evaluateAssetAcquisitionPreflight({candidate:row,activeReview,intendedUse,existingAcquisition:acquisition,storedObjectCheck});
+        return {candidateId,title:row.title,provider:row.provider,assetType:row.asset_type,...evaluation,previousAttempt:acquisition?{status:acquisition.status,failureCode:acquisition.failure_code??null}:null};
+      }));
+      const summary={
+        requested:candidates.length,
+        ready:candidates.filter(c=>c.status==="READY").length,
+        blocked:candidates.filter(c=>c.status==="BLOCKED").length,
+        alreadyStored:candidates.filter(c=>c.status==="ALREADY_STORED").length
+      };
+      return textResult({ok:true,readOnly:true,providerMediaRequests:0,d1Writes:0,r2Writes:0,jobId,intendedUse,checkedAt:new Date().toISOString(),summary,candidates});
+    }
+  );
+
+  server.registerTool(
     "preview_asset_batch",
     {
       description:
@@ -846,9 +902,7 @@ function createServer() {
 
       let objectWritten = false;
       try {
-        const isImage = candidate.asset_type === "image";
-        const isVideo = candidate.asset_type === "video";
-        const maxBytes = isImage ? 25 * 1024 * 1024 : isVideo ? 100 * 1024 * 1024 : 0;
+        const maxBytes = getMaxAcquisitionBytes(candidate.asset_type);
         if (!maxBytes) {
           throw new AssetAcquisitionError("Unknown media type cannot be acquired.", "unsupported_media_type", true);
         }
