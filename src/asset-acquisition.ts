@@ -17,7 +17,9 @@ const IMAGE_MIME_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/gif",
-  "image/webp"
+  "image/webp",
+  "image/tiff",
+  "image/jp2"
 ]);
 
 const VIDEO_MIME_TYPES = new Set([

@@ -73,6 +73,15 @@ export function matchesMediaSignature(mimeType, prefix) {
     case "image/webp":
       return startsWithBytes(prefix, [0x52, 0x49, 0x46, 0x46]) &&
         startsWithBytes(prefix.subarray(8), [0x57, 0x45, 0x42, 0x50]);
+    case "image/tiff":
+      // Classic TIFF (42) and BigTIFF (43), in both byte orders.
+      return startsWithBytes(prefix, [0x49, 0x49, 0x2a, 0x00]) ||
+        startsWithBytes(prefix, [0x4d, 0x4d, 0x00, 0x2a]) ||
+        startsWithBytes(prefix, [0x49, 0x49, 0x2b, 0x00, 0x08, 0x00, 0x00, 0x00]) ||
+        startsWithBytes(prefix, [0x4d, 0x4d, 0x00, 0x2b, 0x00, 0x08, 0x00, 0x00]);
+    case "image/jp2":
+      // JP2 signature box: length 12, type "jP  ", and fixed magic bytes.
+      return startsWithBytes(prefix, [0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x0d, 0x0a, 0x87, 0x0a]);
     case "video/mp4":
       return startsWithBytes(prefix.subarray(4), [0x66, 0x74, 0x79, 0x70]);
     case "video/webm":
