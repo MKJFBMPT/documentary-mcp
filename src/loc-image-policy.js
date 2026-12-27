@@ -246,10 +246,10 @@ export function locCandidateDimensions({ assetType, mediaUrl, mediaWidth, mediaH
     return { width: mediaWidth ?? null, height: mediaHeight ?? null };
   }
   const width = typeof thumbnailUrl === "string"
-    ? /(?:[?#&])w=(\\d+)/i.exec(thumbnailUrl)
+    ? /(?:[?#&])w=(\d+)/i.exec(thumbnailUrl)
     : null;
   const height = typeof thumbnailUrl === "string"
-    ? /(?:[?#&])h=(\\d+)/i.exec(thumbnailUrl)
+    ? /(?:[?#&])h=(\d+)/i.exec(thumbnailUrl)
     : null;
   return {
     width: mediaWidth ?? (width ? positiveDimension(width[1]) : null),
