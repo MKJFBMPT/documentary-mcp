@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectLocImageVariants, locPreviewThumbnailUrl, selectLocImageVariants } from "../src/loc-image-policy.js";
+import { collectLocImageVariants, locCandidateDimensions, locPreviewThumbnailUrl, selectLocImageVariants } from "../src/loc-image-policy.js";
 
 test("prefers an archival LOC original over a service-sized v derivative", () => {
   const result = selectLocImageVariants([
@@ -188,4 +188,36 @@ test("keeps preview dimensions in diagnostics without assigning them to acquisit
   assert.equal(selected.height, null);
   assert.equal(diagnostic.width, 1024);
   assert.equal(diagnostic.height, 743);
+});
+
+
+test("does not copy LOC preview dimensions onto an image candidate without acquisition media", () => {
+  const selected = selectLocImageVariants([
+    "https://tile.loc.gov/service/pnp/00652v.jpg#h=743&w=1024"
+  ]);
+  assert.equal(selected.mediaUrl, null);
+  assert.deepEqual(locCandidateDimensions({
+    assetType: "image",
+    mediaUrl: selected.mediaUrl,
+    mediaWidth: selected.width,
+    mediaHeight: selected.height,
+    thumbnailUrl: "https://tile.loc.gov/service/pnp/00652_150px.jpg#h=743&w=1024"
+  }), { width: null, height: null });
+});
+
+test("retains selected archival dimensions and video poster dimensions", () => {
+  assert.deepEqual(locCandidateDimensions({
+    assetType: "image",
+    mediaUrl: "https://tile.loc.gov/storage-services/service/pnp/master.tif",
+    mediaWidth: 6000,
+    mediaHeight: 4000,
+    thumbnailUrl: "https://tile.loc.gov/service/pnp/master_150px.jpg"
+  }), { width: 6000, height: 4000 });
+  assert.deepEqual(locCandidateDimensions({
+    assetType: "video",
+    mediaUrl: null,
+    mediaWidth: null,
+    mediaHeight: null,
+    thumbnailUrl: "https://tile.loc.gov/service/pnp/poster.jpg#h=720&w=1280"
+  }), { width: 1280, height: 720 });
 });

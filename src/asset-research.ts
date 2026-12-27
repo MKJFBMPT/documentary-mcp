@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { createOpenverseTokenProvider, createProviderCooldownGuard, providerHeaders } from "./asset-provider-client.js";
 import { fetchWithRetry } from "./retry-fetch.js";
-import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, locPreviewThumbnailUrl, selectLocImageVariants } from "./loc-image-policy.js";
+import { buildLocItemDetailUrl, collectLocImageVariants, describeLocImageVariants, locCandidateDimensions, locPreviewThumbnailUrl, selectLocImageVariants } from "./loc-image-policy.js";
 export type AssetMediaType = "image" | "video" | "both";
 export type AssetProvider = "openverse" | "wikimedia_commons" | "library_of_congress";
 
@@ -644,12 +644,13 @@ async function searchLibraryOfCongress(
         ? (imageVariants.mediaUrl ?? imageVariants.thumbnailUrl)
         : locPreviewThumbnailUrl(imageVariants.thumbnailUrl) ?? imageVariants.thumbnailUrl;
       const mediaUrl = format.type === "image" ? imageVariants.mediaUrl : null;
-      const dimensions = mediaUrl
-        ? { width: imageVariants.width, height: imageVariants.height }
-        : {
-            width: imageVariants.width ?? locImageDimensions(thumbnailUrl).width,
-            height: imageVariants.height ?? locImageDimensions(thumbnailUrl).height
-          };
+      const dimensions = locCandidateDimensions({
+        assetType: format.type,
+        mediaUrl,
+        mediaWidth: imageVariants.width,
+        mediaHeight: imageVariants.height,
+        thumbnailUrl
+      });
 
       const rightsRaw = item.rights ?? item.rights_advisory ?? item.rights_statement ?? null;
       const rightsStatement = Array.isArray(rightsRaw)

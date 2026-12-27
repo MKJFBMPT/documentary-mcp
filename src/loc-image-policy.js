@@ -234,3 +234,25 @@ export function describeLocImageVariants(variants, selectedMediaUrl = null) {
     };
   });
 }
+
+
+export function locCandidateDimensions({ assetType, mediaUrl, mediaWidth, mediaHeight, thumbnailUrl }) {
+  // Image candidate dimensions describe the acquisition file only. A preview
+  // URL must never supply dimensions when no archival media URL was selected.
+  if (assetType === "image" && !mediaUrl) {
+    return { width: null, height: null };
+  }
+  if (mediaUrl) {
+    return { width: mediaWidth ?? null, height: mediaHeight ?? null };
+  }
+  const width = typeof thumbnailUrl === "string"
+    ? /(?:[?#&])w=(\d+)/i.exec(thumbnailUrl)
+    : null;
+  const height = typeof thumbnailUrl === "string"
+    ? /(?:[?#&])h=(\d+)/i.exec(thumbnailUrl)
+    : null;
+  return {
+    width: mediaWidth ?? (width ? positiveDimension(width[1]) : null),
+    height: mediaHeight ?? (height ? positiveDimension(height[1]) : null)
+  };
+}
