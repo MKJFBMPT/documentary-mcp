@@ -1,10 +1,6 @@
 export const MAX_BATCH_CANDIDATES = 5;
 export const BATCH_STALE_AFTER_MS = 5 * 60 * 1000;
 
-const SUCCESS_STATUSES = new Set(["stored", "already_stored"]);
-const FAILURE_STATUSES = new Set(["blocked", "failed"]);
-const PENDING_STATUSES = new Set(["queued", "running", "in_progress"]);
-
 export function validateBatchCandidateIds(candidateIds) {
   if (!Array.isArray(candidateIds) || candidateIds.length < 1 || candidateIds.length > MAX_BATCH_CANDIDATES) {
     return { ok: false, code: "invalid_batch_size" };

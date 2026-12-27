@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS asset_acquisition_batches (
 
 CREATE TABLE IF NOT EXISTS asset_acquisition_batch_items (
   batch_id TEXT NOT NULL REFERENCES asset_acquisition_batches(id) ON DELETE CASCADE,
-  candidate_id TEXT NOT NULL REFERENCES asset_candidates(id) ON DELETE CASCADE,
+  candidate_id TEXT NOT NULL,
   position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 4),
   status TEXT NOT NULL CHECK (status IN ('queued','running','stored','already_stored','blocked','failed','in_progress')),
   acquisition_id TEXT REFERENCES asset_acquisitions(id),

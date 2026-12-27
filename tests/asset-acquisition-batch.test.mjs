@@ -45,12 +45,13 @@ test("all blocked or failed items produce failed batch", () => {
 test("pending items keep the batch resumable", () => {
   assert.equal(getAssetAcquisitionBatchStatus(summarizeAssetAcquisitionBatch([{status:"stored"},{status:"queued"}])), "running");
 });
-test("batch acquisition calls the existing single-item gate sequentially", async () => {
+test("batch acquisition requires a caller-provided idempotency UUID and processes sequentially", async () => {
   const s = await readFile(new URL("../src/server.ts", import.meta.url), "utf8");
   const i = s.indexOf('"acquire_asset_batch"');
   assert.notEqual(i, -1);
   const n = s.indexOf("server.registerTool(", i + 1);
   const h = s.slice(i, n < 0 ? s.length : n);
+  assert.match(h, /batchId: z\.string\(\)\.uuid\(\)/);
   assert.match(h, /await acquireSingleAssetCandidate\(/);
   assert.match(h, /for \(const item of items\)/);
   assert.doesNotMatch(h, /Promise\.all\s*\(/);
@@ -70,4 +71,5 @@ test("batch migration persists item results and constrains batch size", async ()
   assert.match(s, /requested_count BETWEEN 1 AND 5/);
   assert.match(s, /PRIMARY KEY \(batch_id, candidate_id\)/);
   assert.match(s, /result_json TEXT/);
+  assert.doesNotMatch(s, /candidate_id TEXT NOT NULL REFERENCES asset_candidates/);
 });

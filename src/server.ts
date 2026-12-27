@@ -8,6 +8,7 @@ import { evaluateAssetAcquisitionPreflight } from "./asset-acquisition-preflight
 import { getMaxAcquisitionBytes } from "./asset-acquisition-policy.js";
 import {
   MAX_BATCH_CANDIDATES,
+  validateBatchCandidateIds,
   isAssetAcquisitionBatchStale,
   summarizeAssetAcquisitionBatch,
   getAssetAcquisitionBatchStatus
@@ -707,7 +708,7 @@ function createServer() {
       description: "Read-only preflight for up to 20 candidates. Checks human visual/rights approval, intended use, provider URL allowlist, MIME and known size limits, and prior acquisition state. No provider media fetch or D1/R2 writes; R2 head() may be used only to verify an already-stored object. READY is not a guarantee: upstream MIME, signature and streaming size are checked again during acquisition.",
       inputSchema: {
         jobId: z.string().uuid(),
-        candidateIds: z.array(z.string().uuid()).min(1).max(20).refine((ids) => new Set(ids).size === ids.length, "Candidate IDs must be unique."),
+        candidateIds: z.array(z.string().uuid()).min(1).max(20).refine((ids) => validateBatchCandidateIds(ids).ok, "Candidate IDs must be unique and batch size must be valid."),
         intendedUse: z.enum(["commercial_video", "noncommercial_video"])
       }
     },
@@ -1030,7 +1031,7 @@ function createServer() {
         candidateIds: z.array(z.string().uuid()).min(1).max(MAX_BATCH_CANDIDATES)
           .refine((ids) => new Set(ids).size === ids.length, "Candidate IDs must be unique."),
         intendedUse: z.enum(["commercial_video", "noncommercial_video"]),
-        batchId: z.string().uuid().optional()
+        batchId: z.string().uuid()
       }
     },
     async ({ jobId, candidateIds, intendedUse, batchId }) => {
@@ -1038,7 +1039,7 @@ function createServer() {
         .bind(jobId).first<{ id: string }>();
       if (!job) return textResult({ ok: false, error: "Job not found.", jobId });
 
-      const id = batchId ?? crypto.randomUUID();
+      const id = batchId;
       let batch = await env.DB.prepare(
         "SELECT id, job_id, intended_use, status, requested_count, updated_at FROM asset_acquisition_batches WHERE id = ?"
       ).bind(id).first<Record<string, unknown>>();
